@@ -63,8 +63,10 @@ import {
   DEFAULT_MI_SCALE_CALIBRATION,
 } from '../utils/miScale2';
 import {
+  connectCachedHardwareDevice,
   connectRealHardwareDevice,
   disconnectRealHardwareDevice,
+  forgetCachedBleDevice,
   useHardwareTelemetry,
 } from '../utils/hardwareManager';
 import { getHardwareCapabilities } from '../utils/bluetooth';
@@ -528,6 +530,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     deviceId: string;
     deviceName: string;
     address: string;
+    addressType?: 'public' | 'random' | 'unspecified';
     port?: string;
     protocol: 'auto' | 'gatt' | 'spp';
   }) => {
@@ -542,6 +545,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
         nativeDeviceId: sel.deviceId,
         nativeDeviceName: sel.deviceName,
         nativeAddress: sel.address,
+        nativeAddressType: sel.addressType,
         nativePort: sel.port,
         nativeProtocol: sel.protocol,
         onDeviceUpdated: onDeviceUpdated || (() => undefined),
@@ -553,7 +557,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     }
   };
 
-  const handleConnectScaleBle = async () => {
+  const handleConnectScaleBle = async (acceptAll = false) => {
     if (!scaleDevice) {
       setScaleError(true);
       setScaleMsg('Весы Mi Body Composition Scale 2 не настроены в разделе оборудования.');
@@ -569,6 +573,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     try {
       const res = await connectRealHardwareDevice({
         device: scaleDevice,
+        acceptAllDevices: acceptAll,
         onDeviceUpdated: onDeviceUpdated || (() => undefined),
       });
       setScaleError(!res.success);
@@ -591,6 +596,30 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     } finally {
       setScaleBusy(false);
     }
+  };
+
+  const handleConnectCachedScaleBle = async () => {
+    if (!scaleDevice) return;
+    setScaleBusy(true);
+    setScaleError(false);
+    setScaleMsg('');
+    try {
+      const res = await connectCachedHardwareDevice({
+        device: scaleDevice,
+        onDeviceUpdated: onDeviceUpdated || (() => undefined),
+      });
+      setScaleError(!res.success);
+      setScaleMsg(res.message);
+    } finally {
+      setScaleBusy(false);
+    }
+  };
+
+  const handleForgetScaleCache = async () => {
+    if (!scaleDevice) return;
+    await forgetCachedBleDevice('xiaomi_scale', scaleDevice, onDeviceUpdated);
+    setScaleError(false);
+    setScaleMsg('Кэш подключения весов Mi Scale 2 очищен.');
   };
 
   const handleSaveScaleAnthropometry = async () => {
@@ -1563,14 +1592,18 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                                 <div className="text-[11px] st-muted">
                                   {liveSensors.scale.streaming
                                     ? `Поток активен (${liveSensors.scale.lastPacketAt || 'live'})`
+                                    : liveSensors.scale.standby
+                                    ? 'Весы в режиме ожидания — встаньте на платформу'
                                     : scaleDevice?.connected
                                     ? 'Весы подключены — встаньте на платформу'
+                                    : liveSensors.scale.ready
+                                    ? `● Готов к работе (кэш: ${liveSensors.scale.cachedDeviceName || 'Mi Scale 2'})`
                                     : 'Подключите весы для прямой записи антропометрии'}
                                 </div>
                               </div>
                             </div>
 
-                            {scaleDevice?.connected ? (
+                            {scaleDevice?.connected || liveSensors.scale.streaming || liveSensors.scale.standby ? (
                               <button
                                 type="button"
                                 disabled={scaleBusy}
@@ -1582,24 +1615,65 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                               </button>
                             ) : (
                               <div className="flex flex-wrap items-center gap-2">
+                                {liveSensors.scale.ready && (
+                                  <button
+                                    type="button"
+                                    disabled={scaleBusy}
+                                    onClick={handleConnectCachedScaleBle}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>
+                                      {scaleBusy
+                                        ? 'Подключение...'
+                                        : `Подключить (${liveSensors.scale.cachedDeviceName || 'кэш'})`}
+                                    </span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={scaleBusy}
                                   onClick={() => scaleDevice && setShowNativeScaleModal(true)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs cursor-pointer disabled:opacity-50 ${
+                                    liveSensors.scale.ready
+                                      ? 'border st-border font-medium hover:opacity-85'
+                                      : 'st-accent-bg font-semibold'
+                                  }`}
                                 >
                                   <Bluetooth className="w-3.5 h-3.5" />
-                                  <span>{scaleBusy ? 'Поиск весов...' : 'Весы (Штатный BT)'}</span>
+                                  <span>{scaleBusy && !liveSensors.scale.ready ? 'Поиск весов...' : 'Весы (Штатный BT)'}</span>
                                 </button>
                                 <button
                                   type="button"
                                   disabled={scaleBusy}
-                                  onClick={handleConnectScaleBle}
+                                  onClick={() => handleConnectScaleBle(false)}
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer disabled:opacity-50"
                                 >
                                   <Bluetooth className="w-3.5 h-3.5" />
                                   <span>Web BLE</span>
                                 </button>
+                                <button
+                                  type="button"
+                                  disabled={scaleBusy}
+                                  title="Показать все BLE-устройства без фильтра"
+                                  onClick={() => handleConnectScaleBle(true)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Bluetooth className="w-3.5 h-3.5" />
+                                  <span>Все BLE</span>
+                                </button>
+                                {liveSensors.scale.ready && (
+                                  <button
+                                    type="button"
+                                    disabled={scaleBusy}
+                                    onClick={handleForgetScaleCache}
+                                    title="Очистить кэш IndexedDB для весов"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border st-border text-xs st-muted hover:opacity-85 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>Сбросить</span>
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>

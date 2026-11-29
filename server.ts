@@ -23,6 +23,8 @@ import type {
   Booking,
   Exercise,
   ExerciseLimbAngleMatrix,
+  ExerciseTransferPackage,
+  ExerciseVisibility,
   WorkoutProgram,
   ClientHandoverMode,
   ClientHandoverRecord,
@@ -80,6 +82,12 @@ import {
   sanitizeBrandAboutInput,
   sanitizeStudioSocials,
 } from './src/utils/brandAbout.ts';
+import {
+  EXERCISE_TRANSFER_FORMAT,
+  EXERCISE_TRANSFER_VERSION,
+  sanitizeExerciseCategory,
+  sanitizeExerciseImageUrl,
+} from './src/utils/exerciseTransfer.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -466,6 +474,7 @@ async function deliverExternalNotification(params: {
 
 async function startServer() {
   const app = express();
+  app.use('/api/exercises/import', express.json({ limit: '50mb' }));
   app.use(express.json({ limit: '10mb' }));
 
   const server = http.createServer(app);
@@ -2227,9 +2236,9 @@ async function startServer() {
     const ex: Exercise = {
       id: uid('ex'),
       title: body.title?.trim() || 'Новое упражнение',
-      category: body.category || 'Базовое вытяжение',
+      category: sanitizeExerciseCategory(body.category),
       exerciseType: inferExerciseType(body),
-      imageUrl: body.imageUrl || '/src/assets/images/exercise_star_stretch_1795103073739.jpg',
+      imageUrl: sanitizeExerciseImageUrl(body.imageUrl),
       instructions: body.instructions || '',
       targetMuscles: body.targetMuscles || ['Мышцы спины'],
       limbAngles: body.limbAngles || {
@@ -2293,7 +2302,9 @@ async function startServer() {
     if (body.limbAngleMatrix) {
       ex.limbAngleMatrix = sanitizeLimbAngleMatrix(body.limbAngleMatrix);
     }
-    if (typeof body.imageUrl === 'string' && body.imageUrl) ex.imageUrl = body.imageUrl;
+    if (typeof body.imageUrl === 'string' && body.imageUrl) {
+      ex.imageUrl = sanitizeExerciseImageUrl(body.imageUrl);
+    }
 
     saveDb(db);
     if ((ex.visibility || 'public') === 'public') {
@@ -2302,6 +2313,293 @@ async function startServer() {
       broadcast('exercise:hidden', { id: ex.id, createdByUserId: ex.createdByUserId });
     }
     res.json(ex);
+  });
+
+  function resolveServerExerciseImageAsDataUrl(rawImageUrl: unknown): string {
+    const safeUrl = sanitizeExerciseImageUrl(rawImageUrl);
+    if (safeUrl.startsWith('data:image/')) {
+      return safeUrl;
+    }
+    if (safeUrl.startsWith('/src/assets/') || safeUrl.startsWith('/assets/')) {
+      const relPath = safeUrl.replace(/^\/+/, '');
+      const candidateBases = [
+        process.cwd(),
+        path.resolve(process.cwd(), 'public'),
+        process.env.STUDIO_DIST_DIR
+          ? path.resolve(process.env.STUDIO_DIST_DIR)
+          : path.resolve(process.cwd(), 'dist'),
+      ];
+      const extMap: Record<string, string> = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
+      for (const baseDir of candidateBases) {
+        const resolved = path.resolve(baseDir, relPath);
+        if (!resolved.startsWith(baseDir + path.sep)) continue;
+        try {
+          if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+            const ext = path.extname(resolved).toLowerCase();
+            const mime = extMap[ext];
+            if (!mime) continue;
+            const buf = fs.readFileSync(resolved);
+            if (buf.length > 0 && buf.length <= 5 * 1024 * 1024) {
+              return `data:${mime};base64,${buf.toString('base64')}`;
+            }
+          }
+        } catch {
+          // Try next candidate directory
+        }
+      }
+    }
+    return safeUrl;
+  }
+
+  app.post('/api/exercises/export', requireAuth(['owner', 'admin', 'trainer']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+    const db = getDb();
+    const body = (req.body || {}) as {
+      exerciseIds?: unknown;
+      visibilityMode?: 'preserve' | 'public' | 'hidden';
+    };
+
+    if (!Array.isArray(body.exerciseIds) || body.exerciseIds.length === 0) {
+      return res.status(400).json({ error: 'Выберите хотя бы одно упражнение для выгрузки' });
+    }
+    if (body.exerciseIds.length > 500) {
+      return res.status(400).json({ error: 'За один раз можно выгрузить не более 500 упражнений' });
+    }
+
+    const wantedIds = new Set(
+      body.exerciseIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    );
+    const visibilityMode: 'preserve' | 'public' | 'hidden' =
+      body.visibilityMode === 'public' || body.visibilityMode === 'hidden'
+        ? body.visibilityMode
+        : 'preserve';
+
+    const selected = db.exercises.filter(
+      (ex) => wantedIds.has(ex.id) && canUserViewExercise(ex, currentUser)
+    );
+    if (selected.length === 0) {
+      return res.status(404).json({ error: 'Доступные выбранные упражнения не найдены' });
+    }
+
+    const exportedExercises: Exercise[] = selected.map((ex) => {
+      const nextVisibility: ExerciseVisibility =
+        visibilityMode === 'preserve'
+          ? ex.visibility === 'hidden'
+            ? 'hidden'
+            : 'public'
+          : visibilityMode;
+      const matrix = sanitizeLimbAngleMatrix(ex.limbAngleMatrix);
+      return {
+        id: ex.id,
+        title: ex.title,
+        category: sanitizeExerciseCategory(ex.category),
+        exerciseType: inferExerciseType(ex),
+        imageUrl: resolveServerExerciseImageAsDataUrl(ex.imageUrl),
+        instructions: ex.instructions || '',
+        targetMuscles: Array.isArray(ex.targetMuscles) ? ex.targetMuscles : [],
+        limbAngles: ex.limbAngles || {
+          wrists: `ЛР ${matrix.lr.stand}/${matrix.lr.angle} · ПР ${matrix.pr.stand}/${matrix.pr.angle}`,
+          ankles: `ЛН ${matrix.ln.stand}/${matrix.ln.angle} · ПН ${matrix.pn.stand}/${matrix.pn.angle}`,
+          torsoAngle: `Ш ${matrix.sh.stand}/${matrix.sh.angle}`,
+        },
+        limbAngleMatrix: matrix,
+        safetyNotes: ex.safetyNotes || '',
+        defaultDurationSec: ex.defaultDurationSec || 120,
+        recommendedLoadPct: ex.recommendedLoadPct || 70,
+        difficulty: ex.difficulty ?? 3,
+        visibility: nextVisibility,
+        createdBy: ex.createdBy || currentUser.name,
+      };
+    });
+
+    const publicCount = exportedExercises.filter((e) => e.visibility !== 'hidden').length;
+    const hiddenCount = exportedExercises.length - publicCount;
+
+    const pkg: ExerciseTransferPackage = {
+      format: EXERCISE_TRANSFER_FORMAT,
+      version: EXERCISE_TRANSFER_VERSION,
+      exportedAt: new Date().toISOString(),
+      exportedByName: currentUser.name,
+      exportedByRole: currentUser.role,
+      visibilitySummary: {
+        total: exportedExercises.length,
+        publicCount,
+        hiddenCount,
+      },
+      exercises: exportedExercises,
+    };
+
+    res.json({ package: pkg });
+  });
+
+  app.post('/api/exercises/import', requireAuth(['owner', 'admin', 'trainer']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+    const db = getDb();
+    const body = (req.body || {}) as {
+      exercises?: unknown;
+      duplicateMode?: 'skip' | 'copy' | 'update';
+      visibilityMode?: 'preserve' | 'public' | 'hidden';
+    };
+
+    if (!Array.isArray(body.exercises) || body.exercises.length === 0) {
+      return res.status(400).json({ error: 'В запросе нет упражнений для загрузки' });
+    }
+    if (body.exercises.length > 500) {
+      return res.status(400).json({ error: 'Можно импортировать не более 500 упражнений за один раз' });
+    }
+
+    const duplicateMode: 'skip' | 'copy' | 'update' =
+      body.duplicateMode === 'copy' || body.duplicateMode === 'update'
+        ? body.duplicateMode
+        : 'skip';
+    const visibilityMode: 'preserve' | 'public' | 'hidden' =
+      body.visibilityMode === 'public' || body.visibilityMode === 'hidden'
+        ? body.visibilityMode
+        : 'preserve';
+
+    const createdExercises: Exercise[] = [];
+    const updatedExercises: Exercise[] = [];
+    let skippedCount = 0;
+
+    for (const rawItem of body.exercises) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        skippedCount += 1;
+        continue;
+      }
+      const item = rawItem as Partial<Exercise>;
+      const title = typeof item.title === 'string' ? item.title.trim().slice(0, 180) : '';
+      if (!title) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const matrix = sanitizeLimbAngleMatrix(item.limbAngleMatrix);
+      const rawLimbAngles =
+        item.limbAngles && typeof item.limbAngles === 'object' ? item.limbAngles : null;
+      const limbAngles = {
+        wrists:
+          typeof rawLimbAngles?.wrists === 'string' && rawLimbAngles.wrists.trim()
+            ? rawLimbAngles.wrists.trim().slice(0, 160)
+            : `ЛР ст.${matrix.lr.stand}/уг.${matrix.lr.angle} · ПР ст.${matrix.pr.stand}/уг.${matrix.pr.angle}`,
+        ankles:
+          typeof rawLimbAngles?.ankles === 'string' && rawLimbAngles.ankles.trim()
+            ? rawLimbAngles.ankles.trim().slice(0, 160)
+            : `ЛН ст.${matrix.ln.stand}/уг.${matrix.ln.angle} · ПН ст.${matrix.pn.stand}/уг.${matrix.pn.angle}`,
+        torsoAngle:
+          typeof rawLimbAngles?.torsoAngle === 'string' && rawLimbAngles.torsoAngle.trim()
+            ? rawLimbAngles.torsoAngle.trim().slice(0, 120)
+            : `Ш ст.${matrix.sh.stand}/уг.${matrix.sh.angle}`,
+      };
+
+      const targetMuscles = Array.isArray(item.targetMuscles)
+        ? item.targetMuscles
+            .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+            .map((m) => m.trim().slice(0, 80))
+            .slice(0, 20)
+        : [];
+      const sanitizedMuscles = targetMuscles.length > 0 ? targetMuscles : ['Мышцы спины'];
+
+      const resolvedVis: ExerciseVisibility =
+        visibilityMode === 'preserve'
+          ? item.visibility === 'hidden'
+            ? 'hidden'
+            : 'public'
+          : visibilityMode;
+
+      const durationSec = Number(item.defaultDurationSec);
+      const loadPct = Number(item.recommendedLoadPct);
+      const difficulty = Number(item.difficulty);
+
+      const normalizedPayload = {
+        title,
+        category: sanitizeExerciseCategory(item.category),
+        exerciseType: inferExerciseType({ ...item, title }),
+        imageUrl: sanitizeExerciseImageUrl(item.imageUrl),
+        instructions:
+          typeof item.instructions === 'string' ? item.instructions.slice(0, 4000) : '',
+        targetMuscles: sanitizedMuscles,
+        limbAngles,
+        limbAngleMatrix: matrix,
+        safetyNotes:
+          typeof item.safetyNotes === 'string' && item.safetyNotes.trim()
+            ? item.safetyNotes.slice(0, 2000)
+            : 'Контроль дыхания и плавный набор тяги.',
+        defaultDurationSec: Number.isFinite(durationSec)
+          ? Math.max(10, Math.min(3600, Math.round(durationSec)))
+          : 120,
+        recommendedLoadPct: Number.isFinite(loadPct)
+          ? Math.max(5, Math.min(250, Math.round(loadPct)))
+          : 70,
+        difficulty: Number.isFinite(difficulty)
+          ? Math.max(1, Math.min(5, Math.round(difficulty)))
+          : 3,
+        visibility: resolvedVis,
+      };
+
+      const existing = db.exercises.find(
+        (ex) => ex.title.trim().toLowerCase() === title.toLowerCase()
+      );
+
+      if (existing && duplicateMode === 'skip') {
+        skippedCount += 1;
+        continue;
+      }
+
+      if (existing && duplicateMode === 'update') {
+        const canUpdateExisting =
+          currentUser.role === 'owner' ||
+          currentUser.role === 'admin' ||
+          existing.createdByUserId === currentUser.id ||
+          (!existing.createdByUserId && existing.createdBy === currentUser.name);
+
+        if (!canUpdateExisting) {
+          skippedCount += 1;
+          continue;
+        }
+
+        Object.assign(existing, normalizedPayload);
+        updatedExercises.push(existing);
+        continue;
+      }
+
+      const created: Exercise = {
+        id: uid('ex'),
+        ...normalizedPayload,
+        createdByUserId: currentUser.id,
+        createdBy:
+          typeof item.createdBy === 'string' && item.createdBy.trim()
+            ? item.createdBy.trim().slice(0, 120)
+            : currentUser.name,
+        studioId: currentUser.studioId || undefined,
+      };
+      db.exercises.unshift(created);
+      createdExercises.push(created);
+    }
+
+    if (createdExercises.length > 0 || updatedExercises.length > 0) {
+      saveDb(db);
+      for (const ex of [...createdExercises, ...updatedExercises]) {
+        if ((ex.visibility || 'public') === 'public') {
+          broadcast('exercise:updated', ex);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      createdCount: createdExercises.length,
+      updatedCount: updatedExercises.length,
+      skippedCount,
+      exercises: [...createdExercises, ...updatedExercises],
+      createdIds: createdExercises.map((e) => e.id),
+      updatedIds: updatedExercises.map((e) => e.id),
+    });
   });
 
   app.delete('/api/exercises/:id', requireAuth(['owner']), (req, res) => {
@@ -3152,6 +3450,7 @@ async function startServer() {
       deviceId?: string;
       deviceName?: string;
       address?: string;
+      addressType?: 'public' | 'random' | 'unspecified';
       port?: string;
       protocol?: NativeBluetoothProtocol;
       baudRate?: number;
@@ -3171,6 +3470,10 @@ async function startServer() {
       deviceId: String(body.deviceId || body.port || body.address || '').slice(0, 180),
       deviceName: body.deviceName ? String(body.deviceName).slice(0, 90) : undefined,
       address: body.address ? String(body.address).slice(0, 180) : undefined,
+      addressType:
+        body.addressType === 'random' || body.addressType === 'public'
+          ? body.addressType
+          : undefined,
       port: body.port ? String(body.port).slice(0, 120) : undefined,
       protocol: body.protocol || 'auto',
       baudRate: body.baudRate,
@@ -3219,6 +3522,18 @@ async function startServer() {
           const curDb = getDb();
           const curDev = curDb.equipment.find((d) => d.type === body.type);
           if (!curDev) return;
+          if (curDev.type === 'bp_b05' || curDev.type === 'xiaomi_scale') {
+            curDev.connected = true;
+            curDev.streaming = false;
+            curDev.lastError = '';
+            curDev.lastReadingText =
+              curDev.type === 'bp_b05'
+                ? `${curDev.lastReadingText && !curDev.lastReadingText.includes('Отключено') ? `${curDev.lastReadingText.split(' · готов')[0]} · ` : ''}готов к замеру (нажмите START/MEM)`
+                : `${curDev.lastReadingText && !curDev.lastReadingText.includes('Отключено') ? `${curDev.lastReadingText.split(' · готов')[0]} · ` : ''}готов (встаньте на весы)`;
+            saveDb(curDb);
+            broadcast('equipment:updated', curDev);
+            return;
+          }
           curDev.connected = false;
           curDev.streaming = false;
           curDev.connectionMode = 'disconnected';
@@ -3245,6 +3560,10 @@ async function startServer() {
       };
       saveDb(db);
       broadcast('equipment:updated', dev);
+      return res.json({ ...result, device: dev });
+    }
+
+    if (result.fallbackToWebBluetooth) {
       return res.json({ ...result, device: dev });
     }
 

@@ -790,8 +790,13 @@ try {
 
 const WIN_WINRT_BLE_PS = `
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Bluetooth.BluetoothAddressType, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Bluetooth.BluetoothConnectionStatus, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Bluetooth.BluetoothCacheMode, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
 [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
 [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
 
 function Await-AsyncOp($op, $resultType) {
@@ -803,20 +808,60 @@ function Await-AsyncOp($op, $resultType) {
 
 $macHex = ($env:ETALON_BT_MAC -replace '[:\\-]', '')
 $addr = [Convert]::ToUInt64($macHex, 16)
-$dev = Await-AsyncOp ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromBluetoothAddressAsync($addr)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-if ($null -eq $dev) { throw "BLE device not reachable via Windows Bluetooth" }
+$reqType = [string]$env:ETALON_BT_ADDR_TYPE
 
-$svcResult = Await-AsyncOp ($dev.GetGattServicesAsync()) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
+$candidates = @()
+if ($reqType -eq 'random') {
+  $candidates += [Windows.Devices.Bluetooth.BluetoothAddressType]::Random
+  $candidates += [Windows.Devices.Bluetooth.BluetoothAddressType]::Public
+} elseif ($reqType -eq 'public') {
+  $candidates += [Windows.Devices.Bluetooth.BluetoothAddressType]::Public
+  $candidates += [Windows.Devices.Bluetooth.BluetoothAddressType]::Random
+} else {
+  $candidates += $null
+  $candidates += [Windows.Devices.Bluetooth.BluetoothAddressType]::Random
+  $candidates += [Windows.Devices.Bluetooth.BluetoothAddressType]::Public
+}
+
+$dev = $null
+$svcResult = $null
+foreach ($candType in $candidates) {
+  try {
+    if ($null -eq $candType) {
+      $tryDev = Await-AsyncOp ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromBluetoothAddressAsync($addr)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
+    } else {
+      $tryDev = Await-AsyncOp ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromBluetoothAddressAsync($addr, $candType)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
+    }
+    if ($null -ne $tryDev) {
+      $trySvcs = Await-AsyncOp ($tryDev.GetGattServicesAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
+      if ($null -ne $trySvcs -and $trySvcs.Services.Count -gt 0) {
+        $dev = $tryDev
+        $svcResult = $trySvcs
+        break
+      }
+      $tryDev.Dispose()
+    }
+  } catch {}
+}
+
+if ($null -eq $dev -or $null -eq $svcResult) { throw "BLE device not reachable via Windows Bluetooth" }
+
+$gattSession = $null
+try {
+  $gattSession = Await-AsyncOp ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession]::FromDeviceIdAsync($dev.BluetoothDeviceId)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession])
+  if ($null -ne $gattSession) { $gattSession.MaintainConnection = $true }
+} catch {}
+
 $subscribed = @()
 foreach ($svc in $svcResult.Services) {
-  $chRes = Await-AsyncOp ($svc.GetCharacteristicsAsync()) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+  $chRes = Await-AsyncOp ($svc.GetCharacteristicsAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
   foreach ($ch in $chRes.Characteristics) {
     $props = [int]$ch.CharacteristicProperties
     if (($props -band 16) -ne 0 -or ($props -band 32) -ne 0) {
-      $cccd = if (($props -band 16) -ne 0) {
-        [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Notify
-      } else {
+      $cccd = if (($props -band 32) -ne 0 -and ($props -band 16) -eq 0) {
         [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Indicate
+      } else {
+        [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Notify
       }
       $null = Register-ObjectEvent -InputObject $ch -EventName 'ValueChanged' -Action {
         $argsVal = $EventArgs.CharacteristicValue
@@ -828,17 +873,42 @@ foreach ($svc in $svcResult.Services) {
         [Console]::Out.WriteLine("DATA|" + $cu + "|" + $b64)
         [Console]::Out.Flush()
       }
-      $null = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
-      $subscribed += $ch.Uuid.ToString()
+      try {
+        $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
+        if ($st -eq [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
+          $subscribed += $ch.Uuid.ToString()
+        }
+      } catch {}
     }
   }
 }
+
+if ($subscribed.Count -eq 0) {
+  if ($null -ne $gattSession) { $gattSession.Dispose() }
+  $dev.Dispose()
+  throw "No GATT notify/indicate characteristics subscribed"
+}
+
+$script:isDisconnected = $false
+$null = Register-ObjectEvent -InputObject $dev -EventName 'ConnectionStatusChanged' -Action {
+  if ($Event.Sender.ConnectionStatus -eq [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Disconnected) {
+    $script:isDisconnected = $true
+    [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
+    [Console]::Out.Flush()
+  }
+}
+
 [Console]::Out.WriteLine("READY|" + ($subscribed -join ','))
 [Console]::Out.Flush()
-while ($true) {
-  $line = [Console]::In.ReadLine()
-  if ($null -eq $line -or $line -eq '__QUIT__') { break }
+while (-not $script:isDisconnected) {
+  if ([Console]::In.Peek() -ge 0) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line -or $line -eq '__QUIT__') { break }
+  } else {
+    Start-Sleep -Milliseconds 120
+  }
 }
+if ($null -ne $gattSession) { $gattSession.Dispose() }
 $dev.Dispose()
 `.trim();
 
@@ -847,12 +917,14 @@ export async function connectNativeBluetoothDevice(params: {
   deviceId: string;
   deviceName?: string;
   address?: string;
+  addressType?: 'public' | 'random' | 'unspecified';
   port?: string;
   protocol?: NativeBluetoothProtocol;
   baudRate?: number;
   callbacks: NativeBtStreamCallbacks;
 }): Promise<{
   success: boolean;
+  fallbackToWebBluetooth?: boolean;
   deviceName: string;
   protocol: 'gatt' | 'spp';
   message: string;

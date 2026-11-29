@@ -50,9 +50,14 @@ import {
   measureBloodPressureNative,
 } from '../utils/bluetooth';
 import {
+  cacheSuccessfulBleConnection,
+  connectCachedHardwareDevice,
   connectRealHardwareDevice,
   disconnectRealHardwareDevice,
+  hasActiveHardwareHandle,
+  ingestHardwarePacket,
   useHardwareTelemetry,
+  waitForNextBpReading,
 } from '../utils/hardwareManager';
 import { NativeBluetoothModal } from './NativeBluetoothModal';
 import { exportSessionReportPdf } from '../utils/pdfReport';
@@ -757,6 +762,84 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     }
   }, [liveSensors, esp32Connected, myoConnected, wahooConnected, sessionActive, exerciseState]);
 
+  const lastAutoBpPacketRef = useRef<string | undefined>(liveSensors.bp.lastPacketAt);
+  useEffect(() => {
+    const packetAt = liveSensors.bp.lastPacketAt;
+    if (
+      !bpMeasuringPhase &&
+      packetAt &&
+      packetAt !== lastAutoBpPacketRef.current &&
+      liveSensors.bp.sys &&
+      liveSensors.bp.dia
+    ) {
+      lastAutoBpPacketRef.current = packetAt;
+      const bpStr = `${liveSensors.bp.sys}/${liveSensors.bp.dia}`;
+      const mapVal =
+        liveSensors.bp.map ??
+        Math.round(liveSensors.bp.dia + (liveSensors.bp.sys - liveSensors.bp.dia) / 3);
+      if (!bpBefore.trim()) {
+        setBpBefore(bpStr);
+        setBpBleStatus({
+          phase: 'before',
+          sys: liveSensors.bp.sys,
+          dia: liveSensors.bp.dia,
+          map: mapVal,
+          pulse: liveSensors.bp.pulse ?? 0,
+          mode: liveSensors.bp.source === 'native_bluetooth' ? 'native_bluetooth' : 'web_bluetooth',
+        });
+      } else if ((sessionActive || completedExercises.length > 0 || bpBefore.trim() !== bpStr) && !bpAfter.trim()) {
+        setBpAfter(bpStr);
+        setBpBleStatus({
+          phase: 'after',
+          sys: liveSensors.bp.sys,
+          dia: liveSensors.bp.dia,
+          map: mapVal,
+          pulse: liveSensors.bp.pulse ?? 0,
+          mode: liveSensors.bp.source === 'native_bluetooth' ? 'native_bluetooth' : 'web_bluetooth',
+        });
+      }
+    }
+  }, [
+    liveSensors.bp.lastPacketAt,
+    liveSensors.bp.sys,
+    liveSensors.bp.dia,
+    liveSensors.bp.map,
+    liveSensors.bp.pulse,
+    liveSensors.bp.source,
+    bpMeasuringPhase,
+    bpBefore,
+    bpAfter,
+    sessionActive,
+    completedExercises.length,
+  ]);
+
+  const lastAutoScalePacketRef = useRef<string | undefined>(liveSensors.scale.lastPacketAt);
+  useEffect(() => {
+    const packetAt = liveSensors.scale.lastPacketAt;
+    if (
+      packetAt &&
+      packetAt !== lastAutoScalePacketRef.current &&
+      liveSensors.scale.rawWeightKg !== null &&
+      liveSensors.scale.stabilized
+    ) {
+      lastAutoScalePacketRef.current = packetAt;
+      const wStr = liveSensors.scale.rawWeightKg.toFixed(1);
+      if (!weightBeforeKg.trim()) {
+        setWeightBeforeKg(wStr);
+      } else if ((sessionActive || completedExercises.length > 0) && !weightAfterKg.trim()) {
+        setWeightAfterKg(wStr);
+      }
+    }
+  }, [
+    liveSensors.scale.lastPacketAt,
+    liveSensors.scale.rawWeightKg,
+    liveSensors.scale.stabilized,
+    weightBeforeKg,
+    weightAfterKg,
+    sessionActive,
+    completedExercises.length,
+  ]);
+
   // Sync countdown target duration when switching to a new exercise while idle
   const lastSyncedExerciseKeyRef = useRef<string>('');
   useEffect(() => {
@@ -1244,17 +1327,48 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
       deviceId: string;
       deviceName: string;
       address: string;
+      addressType?: 'public' | 'random' | 'unspecified';
       port?: string;
       protocol: 'auto' | 'gatt' | 'spp';
     }
   ) => {
     if (sensorBusyId) return;
-    if (dev.connected && !transportOverride && !acceptAllDevices && !nativeSel) {
+    const isStandby =
+      (dev.type === 'bp_b05' && liveSensors.bp.standby) ||
+      (dev.type === 'xiaomi_scale' && liveSensors.scale.standby);
+    if ((dev.connected || isStandby) && !transportOverride && !acceptAllDevices && !nativeSel) {
       setSensorBusyId(dev.id);
       setSensorStatusMsg('');
       try {
         await disconnectRealHardwareDevice({ device: dev, onDeviceUpdated });
         setSensorStatusMsg(`${dev.name} отключён.`);
+      } finally {
+        setSensorBusyId(null);
+      }
+      return;
+    }
+
+    const chMeta =
+      dev.type === 'esp32_limbs'
+        ? liveSensors.esp32
+        : dev.type === 'myoblue_emg'
+        ? liveSensors.myoblue
+        : dev.type === 'wahoo_tickr'
+        ? liveSensors.wahoo
+        : dev.type === 'xiaomi_scale'
+        ? liveSensors.scale
+        : liveSensors.bp;
+
+    if (chMeta.ready && !transportOverride && !acceptAllDevices && !nativeSel) {
+      setSensorBusyId(dev.id);
+      setSensorStatusMsg('');
+      try {
+        const res = await connectCachedHardwareDevice({
+          device: dev,
+          onDeviceUpdated,
+          onDisconnectedNotice: (msg) => setSensorStatusMsg(msg),
+        });
+        setSensorStatusMsg(res.message);
       } finally {
         setSensorBusyId(null);
       }
@@ -1282,6 +1396,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
         nativeDeviceId: nativeSel?.deviceId,
         nativeDeviceName: nativeSel?.deviceName,
         nativeAddress: nativeSel?.address,
+        nativeAddressType: nativeSel?.addressType,
         nativePort: nativeSel?.port,
         nativeProtocol: nativeSel?.protocol,
         onDeviceUpdated,
@@ -1300,6 +1415,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
       deviceId: string;
       deviceName: string;
       address: string;
+      addressType?: 'public' | 'random' | 'unspecified';
       port?: string;
       protocol: 'auto' | 'gatt' | 'spp';
     }
@@ -1307,21 +1423,33 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     if (bpMeasuringPhase) return;
     const caps = getHardwareCapabilities();
     const b05Dev = equipment.find((d) => d.type === 'bp_b05');
-    if (!nativeSel && !caps.webBluetooth && b05Dev) {
+    const useArmedHandle =
+      !acceptAllDevices && !nativeSel && hasActiveHardwareHandle('bp_b05');
+
+    if (!useArmedHandle && !nativeSel && !caps.webBluetooth && b05Dev) {
       setNativePickerTarget({ device: b05Dev, bpPhase: phase });
       return;
     }
     setBpMeasuringPhase(phase);
     setBpBleStatus({
       phase,
-      progressMsg: nativeSel
+      progressMsg: useArmedHandle
+        ? 'Тонометр уже подключён — запустите замер START / MEM на манжете...'
+        : nativeSel
         ? 'Подключение тонометра по штатному Bluetooth...'
         : 'Поиск тонометра (BLE 0x1810)...',
     });
     try {
       let lastPatchAt = 0;
 
-      const res = nativeSel
+      const res = useArmedHandle
+        ? await waitForNextBpReading({
+            timeoutMs: 60000,
+            onProgress: (msg) => {
+              setBpBleStatus((prev) => ({ phase, deviceName: prev?.deviceName, progressMsg: msg }));
+            },
+          })
+        : nativeSel
         ? await measureBloodPressureNative({
             deviceId: nativeSel.deviceId,
             deviceName: nativeSel.deviceName,
@@ -1391,7 +1519,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
           phase,
           error: res.message,
         });
-        if (b05Dev && !res.cancelled) {
+        if (b05Dev && !res.cancelled && !hasActiveHardwareHandle('bp_b05')) {
           apiRequest<EquipmentDevice>(`/api/equipment/${b05Dev.id}`, {
             method: 'PATCH',
             body: JSON.stringify({
@@ -1413,6 +1541,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
       } else {
         setBpAfter(bpStr);
       }
+      lastAutoBpPacketRef.current = new Date().toISOString();
 
       setBpBleStatus({
         phase,
@@ -1425,6 +1554,38 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
         measuredAt: res.measuredAt,
       });
 
+      if (!useArmedHandle) {
+        if (b05Dev) {
+          await cacheSuccessfulBleConnection({
+            device: b05Dev,
+            transport: res.mode,
+            deviceName: res.deviceName,
+            webBleDeviceId: res.webBleDeviceId,
+            nativeDeviceId: nativeSel?.deviceId,
+            nativeAddress: nativeSel?.address,
+            nativeAddressType: nativeSel?.addressType,
+            nativePort: nativeSel?.port,
+            nativeProtocol: nativeSel?.protocol,
+            batteryPct: res.batteryPct,
+            lastReadingText: `${bpStr} мм рт. ст.${res.pulse ? ` · ${res.pulse} уд/мин` : ''}`,
+          });
+        }
+        ingestHardwarePacket(
+          {
+            type: 'bp_b05',
+            source: res.mode,
+            timestamp: lastAutoBpPacketRef.current,
+            deviceName: res.deviceName,
+            batteryPct: res.batteryPct,
+            sys: res.sys,
+            dia: res.dia,
+            map: res.map,
+            pulse: res.pulse,
+          },
+          onDeviceUpdated
+        );
+      }
+
       if (b05Dev) {
         try {
           const updated = await apiRequest<EquipmentDevice>(`/api/equipment/${b05Dev.id}`, {
@@ -1432,7 +1593,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             body: JSON.stringify({
               connected: true,
               streaming: true,
-              connectionMode: 'web_bluetooth',
+              connectionMode: res.mode,
               ...(res.batteryPct !== undefined ? { batteryPct: res.batteryPct } : {}),
               lastReadingText: `${bpStr} мм рт. ст.${res.pulse ? ` · ${res.pulse} уд/мин` : ''}`,
               lastError: '',
@@ -2556,6 +2717,9 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-1.5">
               {equipment.map((dev, idx) => {
                 const isBusy = sensorBusyId === dev.id;
+                const isStandby =
+                  (dev.type === 'xiaomi_scale' && liveSensors.scale.standby && !liveSensors.scale.streaming) ||
+                  (dev.type === 'bp_b05' && liveSensors.bp.standby && !liveSensors.bp.streaming);
                 const isStreaming =
                   dev.type === 'esp32_limbs'
                     ? liveSensors.esp32.streaming
@@ -2566,13 +2730,28 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                     : dev.type === 'xiaomi_scale'
                     ? liveSensors.scale.streaming
                     : liveSensors.bp.streaming;
-                const active = dev.connected || isStreaming;
+                const chMeta =
+                  dev.type === 'esp32_limbs'
+                    ? liveSensors.esp32
+                    : dev.type === 'myoblue_emg'
+                    ? liveSensors.myoblue
+                    : dev.type === 'wahoo_tickr'
+                    ? liveSensors.wahoo
+                    : dev.type === 'xiaomi_scale'
+                    ? liveSensors.scale
+                    : liveSensors.bp;
+                const active = dev.connected || isStreaming || isStandby;
+                const isReady = !active && Boolean(chMeta.ready);
                 return (
                   <button
                     key={dev.id}
                     type="button"
                     disabled={isBusy}
-                    title={dev.lastError || dev.lastReadingText}
+                    title={
+                      isReady
+                        ? `Готов к работе (${chMeta.cachedDeviceName || dev.name}) — нажмите для подключения в 1 клик`
+                        : dev.lastError || dev.lastReadingText
+                    }
                     onClick={() => toggleEquipmentConnect(dev)}
                     className={`text-left px-2 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
                       idx === equipment.length - 1 && equipment.length % 2 === 1
@@ -2581,18 +2760,38 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                     } ${
                       active
                         ? 'border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/20'
+                        : isReady
+                        ? 'border-sky-500/60 bg-sky-50/40 dark:bg-sky-950/20 hover:border-cyan-500'
                         : 'border-dashed border-slate-300 dark:border-slate-700 hover:border-cyan-500/70'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1 min-w-0 text-slate-900 dark:text-slate-100">
-                        <span className={active ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-slate-400 shrink-0'}>
+                        <span
+                          className={
+                            active
+                              ? 'text-emerald-600 dark:text-emerald-400 shrink-0'
+                              : isReady
+                              ? 'text-sky-600 dark:text-sky-400 shrink-0'
+                              : 'text-slate-400 shrink-0'
+                          }
+                        >
                           {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : deviceIcon(dev.type)}
                         </span>
                         <span className="text-[11px] font-semibold truncate">{dev.name}</span>
                       </div>
-                      <span className={`text-[10px] font-mono shrink-0 ${active ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
-                        {active ? '● LIVE' : 'Подкл.'}
+                      <span
+                        className={`text-[10px] font-mono shrink-0 ${
+                          active
+                            ? isStandby
+                              ? 'text-cyan-600 dark:text-cyan-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                            : isReady
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {active ? (isStandby ? '● Ожид.' : '● LIVE') : isReady ? '● Готов' : 'Подкл.'}
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums gap-2">
@@ -2613,6 +2812,12 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                               : 'BLE'}
                           </span>
                         </div>
+                      ) : isReady ? (
+                        <span className="text-[10px] truncate text-sky-700 dark:text-sky-300">
+                          {chMeta.cachedDeviceName
+                            ? `Готов (${chMeta.cachedDeviceName})`
+                            : 'Готов к работе (1 клик)'}
+                        </span>
                       ) : (
                         <span className={`text-[10px] truncate ${dev.lastError ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}`}>
                           {dev.lastError || 'Нажмите для реального BLE'}
@@ -2623,6 +2828,13 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                           {liveSensors.bp.sys && liveSensors.bp.dia
                             ? `${liveSensors.bp.sys}/${liveSensors.bp.dia}`
                             : liveSensors.bp.lastStatus || dev.lastReadingText}
+                        </span>
+                      )}
+                      {dev.type === 'xiaomi_scale' && active && (
+                        <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
+                          {liveSensors.scale.rawWeightKg !== null
+                            ? `${liveSensors.scale.rawWeightKg.toFixed(1)} кг`
+                            : liveSensors.scale.lastStatus || dev.lastReadingText}
                         </span>
                       )}
                       {dev.type === 'wahoo_tickr' && active && (
@@ -2953,8 +3165,8 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             </div>
           </div>
 
-          {/* Live BLE Cuff Status / Last Reading Strip */}
-          {(bpMeasuringPhase || bpBleStatus || bpElevated || (bpBeforeParsed && bpAfterParsed)) && (
+          {/* Live BLE Cuff & Scale Quick-Apply Strip */}
+          {(bpMeasuringPhase || bpBleStatus || bpElevated || (bpBeforeParsed && bpAfterParsed) || liveSensors.scale.rawWeightKg !== null) && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 text-[11px]">
               {bpMeasuringPhase ? (
                 <span className="inline-flex items-center gap-1.5 text-cyan-700 dark:text-cyan-300 font-medium">
@@ -3003,9 +3215,31 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                   <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums truncate">
                     {bpBleStatus?.sys
                       ? `Тонометр (${bpBleStatus.phase === 'before' ? 'До' : 'После'}): ${bpBleStatus.sys}/${bpBleStatus.dia} · Пульс ${bpBleStatus.pulse} · MAP ${bpBleStatus.map}`
-                      : 'АД до/после зафиксировано'}
+                      : bpBeforeParsed && bpAfterParsed
+                      ? 'АД до/после зафиксировано'
+                      : 'Готово к синхронизации'}
                   </span>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {liveSensors.scale.rawWeightKg !== null && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/70 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300 font-mono text-[10px]">
+                        <Scale className="w-3 h-3 shrink-0" />
+                        <span>{liveSensors.scale.rawWeightKg.toFixed(1)} кг</span>
+                        <button
+                          type="button"
+                          onClick={() => setWeightBeforeKg(liveSensors.scale.rawWeightKg!.toFixed(1))}
+                          className="px-1 rounded bg-white/80 dark:bg-slate-900 border border-emerald-400/60 hover:opacity-80 cursor-pointer"
+                        >
+                          До
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWeightAfterKg(liveSensors.scale.rawWeightKg!.toFixed(1))}
+                          className="px-1 rounded bg-white/80 dark:bg-slate-900 border border-emerald-400/60 hover:opacity-80 cursor-pointer"
+                        >
+                          После
+                        </button>
+                      </span>
+                    )}
                     {bpBeforeParsed && bpAfterParsed && (
                       <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
                         Δ {bpAfterParsed.sys - bpBeforeParsed.sys >= 0 ? '+' : ''}

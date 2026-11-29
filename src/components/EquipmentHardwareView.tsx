@@ -37,11 +37,18 @@ import {
   measureBloodPressureNative,
 } from '../utils/bluetooth';
 import {
+  cacheSuccessfulBleConnection,
+  clearAllCachedBleDevices,
+  connectCachedHardwareDevice,
   connectRealHardwareDevice,
   disconnectRealHardwareDevice,
+  forgetCachedBleDevice,
+  hasActiveHardwareHandle,
   ingestHardwarePacket,
   tareEsp32Hardware,
   useHardwareTelemetry,
+  waitForNextBpReading,
+  type CachedChannelMetadata,
 } from '../utils/hardwareManager';
 import {
   calculateMiScale2Metrics,
@@ -168,6 +175,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
       deviceId: string;
       deviceName: string;
       address: string;
+      addressType?: 'public' | 'random' | 'unspecified';
       port?: string;
       protocol: NativeBluetoothProtocol;
     }
@@ -185,6 +193,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         nativeDeviceId: nativeSel?.deviceId,
         nativeDeviceName: nativeSel?.deviceName,
         nativeAddress: nativeSel?.address,
+        nativeAddressType: nativeSel?.addressType,
         nativePort: nativeSel?.port,
         nativeProtocol: nativeSel?.protocol,
         onDeviceUpdated,
@@ -211,6 +220,36 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     }
   };
 
+  const handleConnectCached = async (dev: EquipmentDevice) => {
+    setBusyDeviceId(dev.id);
+    try {
+      const res = await connectCachedHardwareDevice({
+        device: dev,
+        onDeviceUpdated,
+        onDisconnectedNotice: (msg) => {
+          setStatusKind('error');
+          setStatusMessage(msg);
+        },
+      });
+      setStatusKind(res.success ? 'info' : 'error');
+      setStatusMessage(res.message);
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
+
+  const handleForgetCache = async (dev: EquipmentDevice) => {
+    await forgetCachedBleDevice(dev.type, dev, onDeviceUpdated);
+    setStatusKind('info');
+    setStatusMessage(`${dev.name}: кэш последнего BLE-подключения очищен.`);
+  };
+
+  const handleClearAllCache = async () => {
+    await clearAllCachedBleDevices();
+    setStatusKind('info');
+    setStatusMessage('Кэш всех BLE-устройств в IndexedDB очищен.');
+  };
+
   const handleTareEsp32 = async (dev: EquipmentDevice) => {
     setBusyDeviceId(dev.id);
     try {
@@ -228,6 +267,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
       deviceId: string;
       deviceName: string;
       address: string;
+      addressType?: 'public' | 'random' | 'unspecified';
       port?: string;
       protocol: NativeBluetoothProtocol;
     }
@@ -238,7 +278,18 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
       const b05 = equipment.find((d) => d.type === 'bp_b05');
       let lastProgressPatchAt = 0;
 
-      const res = nativeSel
+      const useArmedHandle =
+        !acceptAllDevices && !nativeSel && hasActiveHardwareHandle('bp_b05');
+
+      const res = useArmedHandle
+        ? await waitForNextBpReading({
+            timeoutMs: 60000,
+            onProgress: (progressMsg) => {
+              setStatusKind('info');
+              setStatusMessage(`Тонометр: ${progressMsg}`);
+            },
+          })
+        : nativeSel
         ? await measureBloodPressureNative({
             deviceId: nativeSel.deviceId,
             deviceName: nativeSel.deviceName,
@@ -312,10 +363,26 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
       setStatusKind(res.success ? 'info' : 'error');
       setStatusMessage(res.message);
       if (b05 && res.success) {
+        const bpReadingSummary = `${res.sys}/${res.dia} мм рт. ст.${res.pulse ? ` · ${res.pulse} уд/мин` : ''}`;
+        if (!useArmedHandle) {
+          await cacheSuccessfulBleConnection({
+            device: b05,
+            transport: res.mode,
+            deviceName: res.deviceName,
+            webBleDeviceId: res.webBleDeviceId,
+            nativeDeviceId: nativeSel?.deviceId,
+            nativeAddress: nativeSel?.address,
+            nativeAddressType: nativeSel?.addressType,
+            nativePort: nativeSel?.port,
+            nativeProtocol: nativeSel?.protocol,
+            batteryPct: res.batteryPct,
+            lastReadingText: bpReadingSummary,
+          });
+        }
         ingestHardwarePacket(
           {
             type: 'bp_b05',
-            source: 'web_bluetooth',
+            source: res.mode,
             timestamp: new Date().toISOString(),
             deviceName: res.deviceName,
             batteryPct: res.batteryPct,
@@ -331,14 +398,14 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
           body: JSON.stringify({
             connected: true,
             streaming: true,
-            connectionMode: 'web_bluetooth',
+            connectionMode: res.mode,
             ...(res.batteryPct !== undefined ? { batteryPct: res.batteryPct } : {}),
-            lastReadingText: `${res.sys}/${res.dia} мм рт. ст.${res.pulse ? ` · ${res.pulse} уд/мин` : ''}`,
+            lastReadingText: bpReadingSummary,
             lastError: '',
           }),
         });
         onDeviceUpdated(upB);
-      } else if (b05 && !res.success && !res.cancelled) {
+      } else if (b05 && !res.success && !res.cancelled && !hasActiveHardwareHandle('bp_b05')) {
         const upB = await apiRequest<EquipmentDevice>(`/api/equipment/${b05.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -501,6 +568,18 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     setStatusMessage(`Параметры подключения и синхронизации для «${updated.name}» сохранены.`);
   };
 
+  const channelMetaFor = (
+    type: EquipmentDevice['type']
+  ): CachedChannelMetadata & { streaming: boolean; standby?: boolean } => {
+    if (type === 'esp32_limbs') return liveSensors.esp32;
+    if (type === 'myoblue_emg') return liveSensors.myoblue;
+    if (type === 'wahoo_tickr') return liveSensors.wahoo;
+    if (type === 'xiaomi_scale') return liveSensors.scale;
+    return liveSensors.bp;
+  };
+
+  const cachedReadyCount = equipment.filter((d) => channelMetaFor(d.type).ready).length;
+
   const liveBadgeTextFor = (dev: EquipmentDevice) => {
     if (dev.type === 'esp32_limbs' && liveSensors.esp32.streaming) {
       return `LIVE: ЛР ${liveSensors.esp32.lh} · ПР ${liveSensors.esp32.rh} · ЛН ${liveSensors.esp32.lf} · ПН ${liveSensors.esp32.rf} кг (Σ ${liveSensors.esp32.totalKg} кг)`;
@@ -520,16 +599,20 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     if (dev.type === 'xiaomi_scale' && liveSensors.scale.rawWeightKg !== null) {
       return `Считано: ${liveSensors.scale.rawWeightKg.toFixed(1)} кг${
         liveSensors.scale.rawImpedanceOhm ? ` · BIA ${liveSensors.scale.rawImpedanceOhm} Ω` : ''
-      }${liveSensors.scale.stabilized ? ' (стаб.)' : ''}`;
+      }${liveSensors.scale.stabilized ? ' (стаб.)' : ''}${liveSensors.scale.standby ? ' · ожидание' : ''}`;
     }
-    if (dev.type === 'xiaomi_scale' && liveSensors.scale.streaming && liveSensors.scale.lastStatus) {
+    if (dev.type === 'xiaomi_scale' && (liveSensors.scale.streaming || liveSensors.scale.standby) && liveSensors.scale.lastStatus) {
       return liveSensors.scale.lastStatus;
     }
     if (dev.type === 'bp_b05' && liveSensors.bp.sys && liveSensors.bp.dia) {
-      return `Считано: ${liveSensors.bp.sys}/${liveSensors.bp.dia} мм рт. ст.${liveSensors.bp.pulse ? ` · ${liveSensors.bp.pulse} уд/мин` : ''}`;
+      return `Считано: ${liveSensors.bp.sys}/${liveSensors.bp.dia} мм рт. ст.${liveSensors.bp.pulse ? ` · ${liveSensors.bp.pulse} уд/мин` : ''}${liveSensors.bp.standby ? ' · готов к замеру' : ''}`;
     }
-    if (dev.type === 'bp_b05' && liveSensors.bp.streaming && liveSensors.bp.lastStatus) {
+    if (dev.type === 'bp_b05' && (liveSensors.bp.streaming || liveSensors.bp.standby) && liveSensors.bp.lastStatus) {
       return liveSensors.bp.lastStatus;
+    }
+    const chMeta = channelMetaFor(dev.type);
+    if (chMeta.ready) {
+      return chMeta.cachedReadingText || `Готов к работе (${chMeta.cachedDeviceName || dev.name})`;
     }
     return dev.lastReadingText;
   };
@@ -549,7 +632,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
               Подключение, настройка и синхронизация реальных датчиков
             </h3>
             <p className="text-xs st-muted">
-              Тестовые и синтетические генераторы телеметрии отключены. Если датчик показан «Подключено» только в настройках Windows/Android, браузер сам его не читает — подключайте напрямую кнопкой «Подключить BLE» (или «Все BLE») в карточке ниже.
+              Тестовые и синтетические генераторы телеметрии отключены. Последние успешные подключения сохраняются в IndexedDB: при запуске устройства переходят в статус «Готов к работе» для подключения в 1 клик.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
@@ -576,6 +659,25 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
             >
               USB Serial (Тензодатчики): {caps.webSerial ? 'Готов' : 'Нет'}
             </span>
+            <span
+              className={`px-2.5 py-1 rounded-md border ${
+                cachedReadyCount > 0
+                  ? 'border-sky-500/50 bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300'
+                  : 'border-slate-300 dark:border-slate-700 st-muted'
+              }`}
+            >
+              Кэш BLE: {cachedReadyCount} готов
+            </span>
+            {cachedReadyCount > 0 && (
+              <button
+                type="button"
+                onClick={handleClearAllCache}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border st-border st-surface-muted hover:opacity-90 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                <span>Сбросить кэш BLE</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowBridgeDocs((v) => !v)}
@@ -744,13 +846,20 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {equipment.map((dev) => {
           const isBusy = busyDeviceId === dev.id;
+          const isStandby =
+            (dev.type === 'xiaomi_scale' && liveSensors.scale.standby && !liveSensors.scale.streaming) ||
+            (dev.type === 'bp_b05' && liveSensors.bp.standby && !liveSensors.bp.streaming);
           const isLive =
             dev.connected ||
+            isStandby ||
             (dev.type === 'esp32_limbs' && liveSensors.esp32.streaming) ||
             (dev.type === 'myoblue_emg' && liveSensors.myoblue.streaming) ||
             (dev.type === 'wahoo_tickr' && liveSensors.wahoo.streaming) ||
             (dev.type === 'xiaomi_scale' && liveSensors.scale.streaming) ||
             (dev.type === 'bp_b05' && liveSensors.bp.streaming);
+          const chMeta = channelMetaFor(dev.type);
+          const isReady = !isLive && Boolean(chMeta.ready);
+          const cachedName = chMeta.cachedDeviceName || dev.hardwareConfig?.lastDeviceName || dev.name;
 
           return (
             <div
@@ -770,19 +879,29 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   </div>
                   <span
                     className={`text-xs font-medium whitespace-nowrap ${
-                      isLive ? 'text-emerald-600 dark:text-emerald-400' : 'st-muted'
+                      isLive
+                        ? isStandby
+                          ? 'text-cyan-600 dark:text-cyan-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                        : isReady
+                        ? 'text-sky-600 dark:text-sky-400'
+                        : 'st-muted'
                     }`}
                   >
                     {isLive
-                      ? `● ${
-                          dev.connectionMode === 'native_bluetooth'
-                            ? 'Штатный BT'
-                            : dev.connectionMode === 'web_serial'
-                            ? 'USB'
-                            : dev.connectionMode === 'websocket_bridge'
-                            ? 'Wi-Fi / WS'
-                            : 'BLE'
-                        }`
+                      ? isStandby
+                        ? `● Ожидание (${dev.connectionMode === 'native_bluetooth' ? 'Штатный BT' : 'BLE'})`
+                        : `● ${
+                            dev.connectionMode === 'native_bluetooth'
+                              ? 'Штатный BT'
+                              : dev.connectionMode === 'web_serial'
+                              ? 'USB'
+                              : dev.connectionMode === 'websocket_bridge'
+                              ? 'Wi-Fi / WS'
+                              : 'BLE'
+                          }`
+                      : isReady
+                      ? '● Готов к работе'
                       : '○ Отключено'}
                   </span>
                 </div>
@@ -799,7 +918,28 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   <div className="font-mono text-xs sm:text-sm font-semibold mt-0.5 tabular-nums leading-relaxed">
                     {liveBadgeTextFor(dev)}
                   </div>
-                  {dev.lastError && !isLive && (
+                  {isReady && (
+                    <div className="text-[11px] text-sky-700 dark:text-sky-300 mt-1">
+                      Кэш IndexedDB: {cachedName} (
+                      {chMeta.cachedTransport === 'native_bluetooth'
+                        ? 'Штатный BT'
+                        : chMeta.cachedTransport === 'web_serial'
+                        ? 'USB'
+                        : chMeta.cachedTransport === 'websocket_bridge'
+                        ? 'Wi-Fi / WS'
+                        : 'Web BLE'}
+                      {chMeta.lastConnectedAt
+                        ? ` · ${new Date(chMeta.lastConnectedAt).toLocaleString('ru-RU', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''}
+                      )
+                    </div>
+                  )}
+                  {dev.lastError && !isLive && !isReady && (
                     <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
                       {dev.lastError}
                     </div>
@@ -904,13 +1044,30 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
               <div className="flex flex-wrap items-center gap-2 pt-3 border-t st-border">
                 {!isLive ? (
                   <>
+                    {isReady && (
+                      <button
+                        type="button"
+                        disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                        onClick={() => handleConnectCached(dev)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Подключить ({cachedName})</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
                       onClick={() => setNativePickerState({ device: dev })}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                        isReady ? 'border st-border hover:opacity-85' : 'st-accent-bg'
+                      }`}
                     >
-                      {isBusy || (dev.type === 'bp_b05' && bpBusy) ? (
+                      {!isReady && (isBusy || (dev.type === 'bp_b05' && bpBusy)) ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Smartphone className="w-3.5 h-3.5" />
@@ -938,6 +1095,18 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                         <span>Все BLE</span>
                       </button>
                     )}
+                    {isReady && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleForgetCache(dev)}
+                        title="Очистить кэш IndexedDB для этого датчика"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs st-muted hover:opacity-85 cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Забыть кэш</span>
+                      </button>
+                    )}
                   </>
                 ) : (
                   <button
@@ -948,6 +1117,22 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   >
                     <Unplug className="w-3.5 h-3.5" />
                     <span>Отключить</span>
+                  </button>
+                )}
+
+                {dev.type === 'bp_b05' && (
+                  <button
+                    type="button"
+                    disabled={bpBusy || isBusy}
+                    onClick={() => handleCaptureBpB05(false)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-600/70 bg-cyan-50 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-300 text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {bpBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Gauge className="w-3.5 h-3.5" />
+                    )}
+                    <span>{bpBusy ? 'Ожидание замера...' : 'Считать АД'}</span>
                   </button>
                 )}
 

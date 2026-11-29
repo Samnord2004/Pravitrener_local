@@ -34,8 +34,10 @@ import {
   DEFAULT_MI_SCALE_CALIBRATION,
 } from '../utils/miScale2';
 import {
+  connectCachedHardwareDevice,
   connectRealHardwareDevice,
   disconnectRealHardwareDevice,
+  forgetCachedBleDevice,
   useHardwareTelemetry,
 } from '../utils/hardwareManager';
 import { getHardwareCapabilities } from '../utils/bluetooth';
@@ -465,6 +467,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     deviceId: string;
     deviceName: string;
     address: string;
+    addressType?: 'public' | 'random' | 'unspecified';
     port?: string;
     protocol: 'auto' | 'gatt' | 'spp';
   }) => {
@@ -479,6 +482,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
         nativeDeviceId: sel.deviceId,
         nativeDeviceName: sel.deviceName,
         nativeAddress: sel.address,
+        nativeAddressType: sel.addressType,
         nativePort: sel.port,
         nativeProtocol: sel.protocol,
         onDeviceUpdated: onDeviceUpdated || (() => undefined),
@@ -490,7 +494,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     }
   };
 
-  const handleConnectScaleBle = async () => {
+  const handleConnectScaleBle = async (acceptAll = false) => {
     if (!scaleDevice) {
       setBleStatusError(true);
       setBleStatusMsg('Весы Mi Body Composition Scale 2 не настроены в оборудовании студии.');
@@ -506,6 +510,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     try {
       const res = await connectRealHardwareDevice({
         device: scaleDevice,
+        acceptAllDevices: acceptAll,
         onDeviceUpdated: onDeviceUpdated || (() => undefined),
       });
       setBleStatusError(!res.success);
@@ -528,6 +533,30 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     } finally {
       setBleBusy(false);
     }
+  };
+
+  const handleConnectCachedScaleBle = async () => {
+    if (!scaleDevice) return;
+    setBleBusy(true);
+    setBleStatusError(false);
+    setBleStatusMsg('');
+    try {
+      const res = await connectCachedHardwareDevice({
+        device: scaleDevice,
+        onDeviceUpdated: onDeviceUpdated || (() => undefined),
+      });
+      setBleStatusError(!res.success);
+      setBleStatusMsg(res.message);
+    } finally {
+      setBleBusy(false);
+    }
+  };
+
+  const handleForgetScaleCache = async () => {
+    if (!scaleDevice) return;
+    await forgetCachedBleDevice('xiaomi_scale', scaleDevice, onDeviceUpdated);
+    setBleStatusError(false);
+    setBleStatusMsg('Кэш подключения весов Mi Scale 2 очищен.');
   };
 
   const handleSaveLiveScaleReading = async () => {
@@ -1047,8 +1076,12 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     <div className="text-[11px] text-slate-500">
                       {liveSensors.scale.streaming
                         ? `Сигнал активен (${liveSensors.scale.lastPacketAt || 'live'}) · Встаньте на весы босиком`
+                        : liveSensors.scale.standby
+                        ? 'Весы в режиме ожидания — встаньте на платформу для автоматического замера'
                         : scaleDevice?.connected
                         ? 'Весы подключены — ожидание пакета взвешивания'
+                        : liveSensors.scale.ready
+                        ? `● Готов к работе (кэш: ${liveSensors.scale.cachedDeviceName || 'Mi Scale 2'})`
                         : 'Подключите реальные весы по Bluetooth и взвесьте клиента прямо в карте'}
                     </div>
                   </div>
@@ -1067,7 +1100,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                       className="w-20 px-2 py-1 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </label>
-                  {scaleDevice?.connected ? (
+                  {scaleDevice?.connected || liveSensors.scale.streaming || liveSensors.scale.standby ? (
                     <button
                       type="button"
                       disabled={bleBusy}
@@ -1079,24 +1112,65 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     </button>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
+                      {liveSensors.scale.ready && (
+                        <button
+                          type="button"
+                          disabled={bleBusy}
+                          onClick={handleConnectCachedScaleBle}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {bleBusy
+                              ? 'Подключение...'
+                              : `Подключить (${liveSensors.scale.cachedDeviceName || 'кэш'})`}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={bleBusy}
                         onClick={() => scaleDevice && setShowNativeScaleModal(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                          liveSensors.scale.ready
+                            ? 'border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-900'
+                            : 'bg-slate-900 dark:bg-cyan-600 text-white hover:opacity-90'
+                        }`}
                       >
                         <Bluetooth className="w-3.5 h-3.5" />
-                        <span>{bleBusy ? 'Поиск весов...' : 'Весы (Штатный BT)'}</span>
+                        <span>{bleBusy && !liveSensors.scale.ready ? 'Поиск весов...' : 'Весы (Штатный BT)'}</span>
                       </button>
                       <button
                         type="button"
                         disabled={bleBusy}
-                        onClick={handleConnectScaleBle}
+                        onClick={() => handleConnectScaleBle(false)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-white dark:hover:bg-slate-900 cursor-pointer disabled:opacity-50"
                       >
                         <Bluetooth className="w-3.5 h-3.5" />
                         <span>Web BLE</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={bleBusy}
+                        title="Показать все BLE-устройства без фильтра"
+                        onClick={() => handleConnectScaleBle(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-white dark:hover:bg-slate-900 cursor-pointer disabled:opacity-50"
+                      >
+                        <Bluetooth className="w-3.5 h-3.5" />
+                        <span>Все BLE</span>
+                      </button>
+                      {liveSensors.scale.ready && (
+                        <button
+                          type="button"
+                          disabled={bleBusy}
+                          onClick={handleForgetScaleCache}
+                          title="Очистить кэш IndexedDB для весов"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-500 hover:bg-white dark:hover:bg-slate-900 cursor-pointer disabled:opacity-50"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Сбросить</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

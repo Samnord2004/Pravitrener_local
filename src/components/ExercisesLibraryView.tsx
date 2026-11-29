@@ -12,12 +12,17 @@ import {
   X,
   ArrowUp,
   ArrowDown,
+  Download,
+  FileUp,
+  CheckCircle2,
+  FileJson,
 } from 'lucide-react';
 import type {
   ClientProfile,
   Exercise,
   ExerciseLimbAngleMatrix,
   ExerciseLimbKey,
+  ExerciseTransferPackage,
   ExerciseType,
   ExerciseVisibility,
   UserAccount,
@@ -30,6 +35,10 @@ import {
   inferExerciseDifficulty,
   inferExerciseType,
 } from '../utils/serviceCategories';
+import {
+  embedExercisePhotoAsDataUrl,
+  parseExerciseTransferFileContent,
+} from '../utils/exerciseTransfer';
 import { DifficultyStarPicker, DifficultyStars } from './DifficultyStars';
 
 interface ExercisesLibraryProps {
@@ -322,6 +331,28 @@ export const ExercisesLibraryView: React.FC<ExercisesLibraryProps> = ({
   const [progError, setProgError] = useState('');
   const [confirmDeleteProgId, setConfirmDeleteProgId] = useState<string | null>(null);
   const [busyProgId, setBusyProgId] = useState<string | null>(null);
+
+  // Desktop-to-Desktop Exercise Export/Import Transfer File State
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportSelectedIds, setExportSelectedIds] = useState<string[]>([]);
+  const [exportVisFilter, setExportVisFilter] = useState<'all' | 'public' | 'hidden'>('all');
+  const [exportSearch, setExportSearch] = useState('');
+  const [exportVisibilityMode, setExportVisibilityMode] = useState<'preserve' | 'public' | 'hidden'>('preserve');
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [exportSuccessMsg, setExportSuccessMsg] = useState('');
+
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importPkg, setImportPkg] = useState<ExerciseTransferPackage | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const [importSelectedIds, setImportSelectedIds] = useState<string[]>([]);
+  const [importVisFilter, setImportVisFilter] = useState<'all' | 'public' | 'hidden'>('all');
+  const [importSearch, setImportSearch] = useState('');
+  const [importDuplicateMode, setImportDuplicateMode] = useState<'skip' | 'copy' | 'update'>('skip');
+  const [importVisibilityMode, setImportVisibilityMode] = useState<'preserve' | 'public' | 'hidden'>('preserve');
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importResultMsg, setImportResultMsg] = useState('');
 
   const isOwner = currentUser.role === 'owner';
 
@@ -665,6 +696,201 @@ export const ExercisesLibraryView: React.FC<ExercisesLibraryProps> = ({
     }
   };
 
+  const openExportModal = () => {
+    setExportError('');
+    setExportSuccessMsg('');
+    setExportSearch('');
+    setExportVisFilter('all');
+    setExportVisibilityMode('preserve');
+    setExportSelectedIds(exercises.map((e) => e.id));
+    setShowExportModal(true);
+  };
+
+  const filteredExportExercises = useMemo(() => {
+    const q = exportSearch.trim().toLowerCase();
+    return exercises.filter((ex) => {
+      const vis: ExerciseVisibility = ex.visibility === 'hidden' ? 'hidden' : 'public';
+      if (exportVisFilter !== 'all' && vis !== exportVisFilter) return false;
+      if (!q) return true;
+      return (
+        ex.title.toLowerCase().includes(q) ||
+        ex.category.toLowerCase().includes(q) ||
+        ex.targetMuscles.some((m) => m.toLowerCase().includes(q))
+      );
+    });
+  }, [exercises, exportVisFilter, exportSearch]);
+
+  const exportCounts = useMemo(() => {
+    const selectedSet = new Set(exportSelectedIds);
+    const chosen = exercises.filter((e) => selectedSet.has(e.id));
+    const publicCount = chosen.filter((e) => (e.visibility || 'public') === 'public').length;
+    const hiddenCount = chosen.length - publicCount;
+    return { total: chosen.length, publicCount, hiddenCount };
+  }, [exercises, exportSelectedIds]);
+
+  const handleRunExport = async () => {
+    if (exportSelectedIds.length === 0) {
+      setExportError('Выберите хотя бы одно упражнение для формирования файла.');
+      return;
+    }
+    setExportError('');
+    setExportSuccessMsg('');
+    setExportBusy(true);
+    try {
+      const res = await apiRequest<{ package: ExerciseTransferPackage }>(
+        '/api/exercises/export',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            exerciseIds: exportSelectedIds,
+            visibilityMode: exportVisibilityMode,
+          }),
+        }
+      );
+
+      // Ensure every exercise photo is embedded as base64 data URI for offline desktop transfer
+      const embeddedExercises = await Promise.all(
+        res.package.exercises.map(async (ex) => ({
+          ...ex,
+          imageUrl: await embedExercisePhotoAsDataUrl(ex.imageUrl),
+        }))
+      );
+
+      const finalPackage: ExerciseTransferPackage = {
+        ...res.package,
+        exercises: embeddedExercises,
+      };
+
+      const blob = new Blob([JSON.stringify(finalPackage, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `etalon-exercises-${dateStamp}.etalon-ex.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      const pub = embeddedExercises.filter((e) => (e.visibility || 'public') === 'public').length;
+      const priv = embeddedExercises.length - pub;
+      setExportSuccessMsg(
+        `Файл сформирован и скачан: ${embeddedExercises.length} упр. с фото (публичных: ${pub}, частных: ${priv}).`
+      );
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Не удалось выгрузить базу упражнений'
+      );
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const openImportModal = () => {
+    setImportPkg(null);
+    setImportFileName('');
+    setImportSelectedIds([]);
+    setImportVisFilter('all');
+    setImportSearch('');
+    setImportDuplicateMode('skip');
+    setImportVisibilityMode('preserve');
+    setImportError('');
+    setImportResultMsg('');
+    setShowImportModal(true);
+  };
+
+  const handleImportFileChosen = async (file?: File | null) => {
+    if (!file) return;
+    setImportError('');
+    setImportResultMsg('');
+    try {
+      const text = await file.text();
+      const pkg = parseExerciseTransferFileContent(text);
+      setImportPkg(pkg);
+      setImportFileName(file.name);
+      setImportSelectedIds(pkg.exercises.map((e) => e.id));
+    } catch (err) {
+      setImportPkg(null);
+      setImportSelectedIds([]);
+      setImportError(
+        err instanceof Error ? err.message : 'Не удалось прочитать файл базы упражнений'
+      );
+    }
+  };
+
+  const existingTitleSet = useMemo(
+    () => new Set(exercises.map((e) => e.title.trim().toLowerCase())),
+    [exercises]
+  );
+
+  const filteredImportExercises = useMemo(() => {
+    if (!importPkg) return [];
+    const q = importSearch.trim().toLowerCase();
+    return importPkg.exercises.filter((ex) => {
+      const vis: ExerciseVisibility = ex.visibility === 'hidden' ? 'hidden' : 'public';
+      if (importVisFilter !== 'all' && vis !== importVisFilter) return false;
+      if (!q) return true;
+      return (
+        ex.title.toLowerCase().includes(q) ||
+        ex.category.toLowerCase().includes(q) ||
+        ex.targetMuscles.some((m) => m.toLowerCase().includes(q))
+      );
+    });
+  }, [importPkg, importVisFilter, importSearch]);
+
+  const handleRunImport = async () => {
+    if (!importPkg) return;
+    const selectedSet = new Set(importSelectedIds);
+    const toImport = importPkg.exercises.filter((e) => selectedSet.has(e.id));
+    if (toImport.length === 0) {
+      setImportError('Выберите хотя бы одно упражнение для загрузки в базу.');
+      return;
+    }
+
+    setImportError('');
+    setImportResultMsg('');
+    setImportBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        createdCount: number;
+        updatedCount: number;
+        skippedCount: number;
+        exercises: Exercise[];
+        createdIds: string[];
+        updatedIds: string[];
+      }>('/api/exercises/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          exercises: toImport,
+          duplicateMode: importDuplicateMode,
+          visibilityMode: importVisibilityMode,
+        }),
+      });
+
+      const updatedIdSet = new Set(res.updatedIds || []);
+      for (const ex of res.exercises || []) {
+        if (updatedIdSet.has(ex.id)) {
+          onExerciseUpdated?.(ex);
+        } else {
+          onExerciseAdded(ex);
+        }
+      }
+
+      setImportResultMsg(
+        `Загрузка завершена: добавлено ${res.createdCount}, обновлено ${res.updatedCount}, пропущено ${res.skippedCount}.`
+      );
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Не удалось загрузить упражнения из файла'
+      );
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Toolbar */}
@@ -757,6 +983,24 @@ export const ExercisesLibraryView: React.FC<ExercisesLibraryProps> = ({
 
         {!readOnly && (
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openExportModal}
+              title="Выгрузить выбранные публичные и частные упражнения с фото в пересылаемый файл"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border st-border st-surface text-xs font-medium hover:opacity-90 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-cyan-600" />
+              <span>Выгрузить в файл</span>
+            </button>
+            <button
+              type="button"
+              onClick={openImportModal}
+              title="Загрузить упражнения с фото из файла, полученного с другого ПК"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border st-border st-surface text-xs font-medium hover:opacity-90 whitespace-nowrap cursor-pointer"
+            >
+              <FileUp className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Загрузить из файла</span>
+            </button>
             <button
               type="button"
               onClick={openCreateProgramModal}
@@ -2051,6 +2295,576 @@ export const ExercisesLibraryView: React.FC<ExercisesLibraryProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal: Export Selected Exercises (Public + Private with Photos) to Transfer File */}
+      {showExportModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+          onClick={() => !exportBusy && setShowExportModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] rounded-xl st-surface border st-border shadow-xl flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b st-border shrink-0">
+              <div>
+                <div className="flex items-center gap-2">
+                  <FileJson className="w-4 h-4 text-cyan-600" />
+                  <h3 className="font-display text-lg font-semibold">
+                    Выгрузка упражнений для переноса на другой ПК
+                  </h3>
+                </div>
+                <p className="text-xs st-muted mt-0.5">
+                  Отметьте публичные и частные упражнения — фото, углы и описания сохранятся внутри файла
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={exportBusy}
+                onClick={() => setShowExportModal(false)}
+                aria-label="Закрыть окно"
+                className="p-1.5 rounded-lg border st-border hover:opacity-80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+              {exportError && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  {exportError}
+                </div>
+              )}
+              {exportSuccessMsg && (
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{exportSuccessMsg}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <input
+                  type="search"
+                  placeholder="Поиск по названию или мышце..."
+                  value={exportSearch}
+                  onChange={(e) => setExportSearch(e.target.value)}
+                  className="px-3 py-1.5 text-xs rounded-lg border st-border st-surface min-w-[200px] flex-1"
+                />
+                <div className="flex items-center gap-1 p-1 rounded-lg st-surface-muted border st-border text-xs">
+                  {(
+                    [
+                      ['all', `Все (${exercises.length})`],
+                      [
+                        'public',
+                        `Публичные (${exercises.filter((e) => (e.visibility || 'public') === 'public').length})`,
+                      ],
+                      [
+                        'hidden',
+                        `Частные (${exercises.filter((e) => e.visibility === 'hidden').length})`,
+                      ],
+                    ] as const
+                  ).map(([fk, fl]) => (
+                    <button
+                      key={fk}
+                      type="button"
+                      onClick={() => setExportVisFilter(fk)}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                        exportVisFilter === fk
+                          ? 'st-surface font-semibold shadow-sm'
+                          : 'st-muted hover:opacity-80'
+                      }`}
+                    >
+                      {fl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExportSelectedIds((prev) =>
+                        Array.from(new Set([...prev, ...filteredExportExercises.map((e) => e.id)]))
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border st-border st-surface hover:opacity-80 cursor-pointer"
+                  >
+                    Выбрать показанные
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExportSelectedIds(
+                        exercises
+                          .filter((e) => (e.visibility || 'public') === 'public')
+                          .map((e) => e.id)
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border st-border st-surface hover:opacity-80 cursor-pointer"
+                  >
+                    Только публичные
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExportSelectedIds(
+                        exercises.filter((e) => e.visibility === 'hidden').map((e) => e.id)
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border st-border st-surface hover:opacity-80 cursor-pointer"
+                  >
+                    Только частные
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportSelectedIds([])}
+                    className="px-2.5 py-1 rounded-md border st-border st-muted hover:text-rose-500 cursor-pointer"
+                  >
+                    Снять выбор
+                  </button>
+                </div>
+                <span className="font-mono st-muted tabular-nums">
+                  Выбрано: {exportCounts.total} (публ. {exportCounts.publicCount} · частн.{' '}
+                  {exportCounts.hiddenCount})
+                </span>
+              </div>
+
+              <div className="space-y-1.5 border st-border rounded-xl p-2 st-surface-muted max-h-[38vh] overflow-y-auto">
+                {filteredExportExercises.length === 0 ? (
+                  <div className="p-6 text-center text-xs st-muted">
+                    По текущему фильтру упражнения не найдены
+                  </div>
+                ) : (
+                  filteredExportExercises.map((ex) => {
+                    const checked = exportSelectedIds.includes(ex.id);
+                    const isPrivate = ex.visibility === 'hidden';
+                    return (
+                      <label
+                        key={ex.id}
+                        className={`flex items-center justify-between gap-3 p-2 rounded-lg border cursor-pointer transition-colors ${
+                          checked
+                            ? 'st-surface border-cyan-500/60 shadow-xs'
+                            : 'st-surface border-transparent opacity-80 hover:opacity-100'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setExportSelectedIds((prev) =>
+                                prev.includes(ex.id)
+                                  ? prev.filter((id) => id !== ex.id)
+                                  : [...prev, ex.id]
+                              )
+                            }
+                            className="shrink-0"
+                          />
+                          <img
+                            src={ex.imageUrl}
+                            alt={ex.title}
+                            className="w-14 h-10 rounded-md object-cover border st-border shrink-0 bg-slate-100 dark:bg-slate-800"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold truncate">{ex.title}</div>
+                            <div className="text-[11px] st-muted truncate">
+                              {ex.category} · {Math.round(ex.defaultDurationSec / 60)} мин · Тяга{' '}
+                              {ex.recommendedLoadPct}%
+                              {ex.createdBy ? ` · ${ex.createdBy}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <DifficultyStars value={inferExerciseDifficulty(ex)} size="xs" />
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border ${
+                              isPrivate
+                                ? 'border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                                : 'border-emerald-400/70 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {isPrivate ? (
+                              <>
+                                <EyeOff className="w-3 h-3" />
+                                <span>Частное</span>
+                              </>
+                            ) : (
+                              <>
+                                <Globe className="w-3 h-3" />
+                                <span>Публичное</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="p-3 rounded-lg st-surface-muted border st-border space-y-1.5">
+                <div className="text-xs font-medium">
+                  Статус видимости упражнений в выгружаемом файле
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  {(
+                    [
+                      ['preserve', 'Сохранить как в базе (публичные и частные)'],
+                      ['public', 'Сделать все публичными в файле'],
+                      ['hidden', 'Сделать все частными (скрытыми)'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setExportVisibilityMode(mode)}
+                      className={`px-3 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                        exportVisibilityMode === mode
+                          ? 'st-accent-bg border-transparent font-medium'
+                          : 'st-surface st-border st-muted hover:opacity-90'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-t st-border st-surface shrink-0">
+              <div className="text-xs st-muted hidden sm:block">
+                Формат файла: <span className="font-mono">.etalon-ex.json</span>
+              </div>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={exportBusy}
+                  onClick={() => setShowExportModal(false)}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border st-border cursor-pointer"
+                >
+                  Закрыть
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBusy || exportSelectedIds.length === 0}
+                  onClick={handleRunExport}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg st-accent-bg disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {exportBusy
+                      ? 'Упаковка фото и выгрузка...'
+                      : `Скачать файл (${exportCounts.total})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Import Exercises from Another Desktop Transfer File */}
+      {showImportModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+          onClick={() => !importBusy && setShowImportModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] rounded-xl st-surface border st-border shadow-xl flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b st-border shrink-0">
+              <div>
+                <div className="flex items-center gap-2">
+                  <FileUp className="w-4 h-4 text-emerald-600" />
+                  <h3 className="font-display text-lg font-semibold">
+                    Загрузка упражнений из пересылаемого файла
+                  </h3>
+                </div>
+                <p className="text-xs st-muted mt-0.5">
+                  Выберите файл выгрузки с другого компьютера — упражнения загрузятся вместе с фотографиями
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={importBusy}
+                onClick={() => setShowImportModal(false)}
+                aria-label="Закрыть окно"
+                className="p-1.5 rounded-lg border st-border hover:opacity-80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+              {importError && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  {importError}
+                </div>
+              )}
+              {importResultMsg && (
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{importResultMsg}</span>
+                </div>
+              )}
+
+              <label className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 rounded-xl border-2 border-dashed st-border st-surface-muted hover:border-cyan-500/70 transition-colors cursor-pointer">
+                <div className="flex items-center gap-3 min-w-0">
+                  <FileJson className="w-7 h-7 text-cyan-600 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold truncate">
+                      {importFileName
+                        ? `Выбран файл: ${importFileName}`
+                        : 'Нажмите, чтобы выбрать файл выгрузки (.etalon-ex.json)'}
+                    </div>
+                    <div className="text-[11px] st-muted">
+                      Поддерживаются файлы передачи базы упражнений с фото (публичные и частные)
+                    </div>
+                  </div>
+                </div>
+                <span className="px-3 py-1.5 rounded-lg st-accent-bg text-xs font-medium shrink-0">
+                  {importFileName ? 'Выбрать другой файл' : 'Выбрать файл'}
+                </span>
+                <input
+                  type="file"
+                  accept=".etalon-ex.json,.pravilo-ex.json,.json,application/json"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    handleImportFileChosen(file);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              {importPkg && (
+                <>
+                  <div className="p-3 rounded-lg st-surface-muted border st-border flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="st-muted">Отправитель: </span>
+                      <span className="font-semibold">{importPkg.exportedByName}</span>
+                      <span className="st-muted"> · Дата: </span>
+                      <span className="font-mono">
+                        {importPkg.exportedAt.slice(0, 10)}
+                      </span>
+                    </div>
+                    <div className="font-mono st-muted tabular-nums">
+                      В файле: {importPkg.exercises.length} упр. (публ.{' '}
+                      {importPkg.exercises.filter((e) => e.visibility !== 'hidden').length} · частн.{' '}
+                      {importPkg.exercises.filter((e) => e.visibility === 'hidden').length})
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <input
+                      type="search"
+                      placeholder="Поиск в файле..."
+                      value={importSearch}
+                      onChange={(e) => setImportSearch(e.target.value)}
+                      className="px-3 py-1.5 text-xs rounded-lg border st-border st-surface min-w-[180px] flex-1"
+                    />
+                    <div className="flex items-center gap-1 p-1 rounded-lg st-surface-muted border st-border text-xs">
+                      {(
+                        [
+                          ['all', 'Все'],
+                          ['public', 'Публичные'],
+                          ['hidden', 'Частные'],
+                        ] as const
+                      ).map(([fk, fl]) => (
+                        <button
+                          key={fk}
+                          type="button"
+                          onClick={() => setImportVisFilter(fk)}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            importVisFilter === fk
+                              ? 'st-surface font-semibold shadow-sm'
+                              : 'st-muted hover:opacity-80'
+                          }`}
+                        >
+                          {fl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImportSelectedIds(importPkg.exercises.map((e) => e.id))
+                        }
+                        className="px-2.5 py-1 rounded-md border st-border st-surface hover:opacity-80 cursor-pointer"
+                      >
+                        Выбрать все
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImportSelectedIds(
+                            importPkg.exercises
+                              .filter((e) => !existingTitleSet.has(e.title.trim().toLowerCase()))
+                              .map((e) => e.id)
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-md border st-border st-surface hover:opacity-80 cursor-pointer"
+                      >
+                        Только новые
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setImportSelectedIds([])}
+                        className="px-2.5 py-1 rounded-md border st-border st-muted hover:text-rose-500 cursor-pointer"
+                      >
+                        Снять выбор
+                      </button>
+                    </div>
+                    <span className="font-mono st-muted tabular-nums">
+                      Отмечено для загрузки: {importSelectedIds.length}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 border st-border rounded-xl p-2 st-surface-muted max-h-[32vh] overflow-y-auto">
+                    {filteredImportExercises.map((ex) => {
+                      const checked = importSelectedIds.includes(ex.id);
+                      const isPrivate = ex.visibility === 'hidden';
+                      const alreadyExists = existingTitleSet.has(ex.title.trim().toLowerCase());
+                      return (
+                        <label
+                          key={ex.id}
+                          className={`flex items-center justify-between gap-3 p-2 rounded-lg border cursor-pointer transition-colors ${
+                            checked
+                              ? 'st-surface border-emerald-500/60 shadow-xs'
+                              : 'st-surface border-transparent opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setImportSelectedIds((prev) =>
+                                  prev.includes(ex.id)
+                                    ? prev.filter((id) => id !== ex.id)
+                                    : [...prev, ex.id]
+                                )
+                              }
+                              className="shrink-0"
+                            />
+                            <img
+                              src={ex.imageUrl}
+                              alt={ex.title}
+                              className="w-14 h-10 rounded-md object-cover border st-border shrink-0 bg-slate-100 dark:bg-slate-800"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-xs font-semibold truncate">{ex.title}</span>
+                                {alreadyExists && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] shrink-0">
+                                    Уже в базе
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] st-muted truncate">
+                                {ex.category} · {Math.round(ex.defaultDurationSec / 60)} мин · Тяга{' '}
+                                {ex.recommendedLoadPct}%
+                                {ex.createdBy ? ` · Автор: ${ex.createdBy}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border shrink-0 ${
+                              isPrivate
+                                ? 'border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                                : 'border-emerald-400/70 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {isPrivate ? (
+                              <>
+                                <EyeOff className="w-3 h-3" />
+                                <span>Частное</span>
+                              </>
+                            ) : (
+                              <>
+                                <Globe className="w-3 h-3" />
+                                <span>Публичное</span>
+                              </>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="p-2.5 rounded-lg st-surface-muted border st-border space-y-1">
+                      <label className="block font-medium">
+                        Совпадения по названию
+                      </label>
+                      <select
+                        value={importDuplicateMode}
+                        onChange={(e) =>
+                          setImportDuplicateMode(e.target.value as 'skip' | 'copy' | 'update')
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border st-border st-surface cursor-pointer"
+                      >
+                        <option value="skip">Пропустить уже существующие</option>
+                        <option value="copy">Добавить как новые копии</option>
+                        <option value="update">Обновить существующие (если доступно)</option>
+                      </select>
+                    </div>
+                    <div className="p-2.5 rounded-lg st-surface-muted border st-border space-y-1">
+                      <label className="block font-medium">
+                        Видимость при загрузке
+                      </label>
+                      <select
+                        value={importVisibilityMode}
+                        onChange={(e) =>
+                          setImportVisibilityMode(
+                            e.target.value as 'preserve' | 'public' | 'hidden'
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border st-border st-surface cursor-pointer"
+                      >
+                        <option value="preserve">Сохранить как в файле (публ. и частные)</option>
+                        <option value="public">Сделать все публичными</option>
+                        <option value="hidden">Сделать все частными (скрытыми)</option>
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t st-border st-surface shrink-0">
+              <button
+                type="button"
+                disabled={importBusy}
+                onClick={() => setShowImportModal(false)}
+                className="px-4 py-2 text-xs font-medium rounded-lg border st-border cursor-pointer"
+              >
+                Закрыть
+              </button>
+              <button
+                type="button"
+                disabled={importBusy || !importPkg || importSelectedIds.length === 0}
+                onClick={handleRunImport}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg st-accent-bg disabled:opacity-50 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>
+                  {importBusy
+                    ? 'Загрузка в базу...'
+                    : `Загрузить выбранные (${importSelectedIds.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

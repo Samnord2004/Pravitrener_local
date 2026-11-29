@@ -28,6 +28,7 @@ interface NativeBluetoothModalProps {
     deviceId: string;
     deviceName: string;
     address: string;
+    addressType?: 'public' | 'random' | 'unspecified';
     port?: string;
     protocol: NativeBluetoothProtocol;
   }) => Promise<void> | void;
@@ -103,6 +104,7 @@ export const NativeBluetoothModal: React.FC<NativeBluetoothModalProps> = ({
         deviceId: item.id,
         deviceName: item.name,
         address: item.address,
+        addressType: item.addressType,
         port: item.port,
         protocol: protocol === 'auto' && item.port && item.transport === 'spp' ? 'spp' : protocol,
       });

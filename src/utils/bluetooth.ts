@@ -77,6 +77,7 @@ declare global {
           deviceId: string;
           deviceName?: string;
           address?: string;
+          addressType?: 'public' | 'random' | 'unspecified';
           port?: string;
           protocol?: NativeBluetoothProtocol;
           baudRate?: number;
@@ -174,6 +175,7 @@ export function formatHardwareError(err: unknown, contextLabel: string, type?: E
 export interface BlePairResult {
   success: boolean;
   deviceName?: string;
+  webBleDeviceId?: string;
   mode: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge';
   batteryPct?: number;
   discoveredServices?: string[];
@@ -183,6 +185,7 @@ export interface BlePairResult {
 export interface ActiveHardwareHandle {
   disconnect: () => Promise<void>;
   sendCommand?: (cmd: string) => Promise<void>;
+  reconnect?: () => Promise<boolean>;
 }
 
 const WAHOO_SERVICE_PRIMARY = 'a026ee01-0a7d-4ab3-97fa-f1500f9feb8b';
@@ -277,6 +280,7 @@ function getNavigatorBluetooth() {
         acceptAllDevices?: boolean;
         optionalServices?: (number | string)[];
       }) => Promise<BluetoothDeviceLike>;
+      getDevices?: () => Promise<BluetoothDeviceLike[]>;
     };
   };
   return nav.bluetooth;
@@ -889,8 +893,13 @@ export async function connectRealBleDeviceStream(params: {
   type: EquipmentType;
   nameFilter?: string;
   acceptAllDevices?: boolean;
+  preferredWebBleDeviceId?: string;
+  preferredDeviceName?: string;
+  silentOnly?: boolean;
   onPacket: (packet: LiveHardwarePacket) => void;
   onProgress?: (msg: string) => void;
+  onStandby?: (msg: string) => void;
+  onReconnected?: (msg: string) => void;
   onDisconnect: (reason?: string) => void;
 }): Promise<{ result: BlePairResult; handle?: ActiveHardwareHandle }> {
   const bt = getNavigatorBluetooth();
@@ -911,59 +920,108 @@ export async function connectRealBleDeviceStream(params: {
     const optionalServices = SERVICE_UUIDS[params.type];
     const isElectronDesktop =
       typeof window !== 'undefined' && Boolean(window.praviloDesktop?.isDesktopApp);
-    let device: BluetoothDeviceLike;
-    if (params.acceptAllDevices || (isElectronDesktop && !params.nameFilter?.trim())) {
-      device = await bt.requestDevice({
-        acceptAllDevices: true,
-        optionalServices,
-      });
-    } else if (params.nameFilter?.trim()) {
-      device = await bt.requestDevice({
-        filters: buildNamePrefixFilters(params.nameFilter),
-        optionalServices,
-      });
-    } else if (params.type === 'wahoo_tickr') {
-      // Wahoo TICKR FIT may advertise 0x180D, name "TICKR FIT xxxx", "Wahoo ...", or Wahoo proprietary UUID
-      device = await bt.requestDevice({
-        filters: [
-          { services: [0x180d] },
-          { namePrefix: 'TICKR' },
-          { namePrefix: 'Wahoo' },
-          { namePrefix: 'WAHOO' },
-          { services: [WAHOO_SERVICE_PRIMARY] },
-        ],
-        optionalServices,
-      });
-    } else if (params.type === 'xiaomi_scale') {
-      device = await bt.requestDevice({
-        filters: [
-          { services: [0x181b] },
-          { services: [0x181d] },
-          { services: [OKOK_SCALE_SERVICE] },
-          { namePrefix: 'MIBFS' },
-          { namePrefix: 'MIBCS' },
-          { namePrefix: 'MI_SCALE' },
-          { namePrefix: 'MI' },
-          { namePrefix: 'Mi' },
-          { namePrefix: 'XMTZC' },
-          { namePrefix: 'OKOK' },
-          { namePrefix: 'Scale' },
-        ],
-        optionalServices,
-      });
-    } else if (params.type === 'bp_b05') {
-      device = await bt.requestDevice({
-        filters: buildBpDeviceFilters(params.nameFilter),
-        optionalServices,
-      });
-    } else {
-      device = await bt.requestDevice({
-        acceptAllDevices: true,
-        optionalServices,
-      });
+    let device: BluetoothDeviceLike | undefined;
+
+    if ((params.preferredWebBleDeviceId || params.silentOnly) && typeof bt.getDevices === 'function') {
+      try {
+        const remembered = await bt.getDevices();
+        const byId = params.preferredWebBleDeviceId
+          ? remembered.find((d) => d.id && d.id === params.preferredWebBleDeviceId)
+          : undefined;
+        const byName =
+          !byId && params.preferredDeviceName
+            ? remembered.find(
+                (d) => d.name && d.name.toLowerCase() === params.preferredDeviceName!.toLowerCase()
+              )
+            : undefined;
+        const candidate = byId || byName;
+        if (candidate?.gatt) {
+          try {
+            await connectGattWithRetry(candidate, 1);
+            device = candidate;
+          } catch {
+            if (params.silentOnly) {
+              return {
+                result: {
+                  success: false,
+                  mode: 'web_bluetooth',
+                  webBleDeviceId: candidate.id,
+                  deviceName: candidate.name,
+                  message: 'Сохранённое устройство сейчас в спящем режиме или вне зоны BLE.',
+                },
+              };
+            }
+          }
+        }
+      } catch {
+        // getDevices() unavailable or rejected; continue to standard prompt if not silentOnly
+      }
     }
 
-    if (!device.gatt) {
+    if (!device && params.silentOnly) {
+      return {
+        result: {
+          success: false,
+          mode: 'web_bluetooth',
+          message: 'Устройство ожидает ручного подтверждения или пробуждения.',
+        },
+      };
+    }
+
+    if (!device) {
+      if (params.acceptAllDevices || (isElectronDesktop && !params.nameFilter?.trim())) {
+        device = await bt.requestDevice({
+          acceptAllDevices: true,
+          optionalServices,
+        });
+      } else if (params.nameFilter?.trim()) {
+        device = await bt.requestDevice({
+          filters: buildNamePrefixFilters(params.nameFilter),
+          optionalServices,
+        });
+      } else if (params.type === 'wahoo_tickr') {
+        // Wahoo TICKR FIT may advertise 0x180D, name "TICKR FIT xxxx", "Wahoo ...", or Wahoo proprietary UUID
+        device = await bt.requestDevice({
+          filters: [
+            { services: [0x180d] },
+            { namePrefix: 'TICKR' },
+            { namePrefix: 'Wahoo' },
+            { namePrefix: 'WAHOO' },
+            { services: [WAHOO_SERVICE_PRIMARY] },
+          ],
+          optionalServices,
+        });
+      } else if (params.type === 'xiaomi_scale') {
+        device = await bt.requestDevice({
+          filters: [
+            { services: [0x181b] },
+            { services: [0x181d] },
+            { services: [OKOK_SCALE_SERVICE] },
+            { namePrefix: 'MIBFS' },
+            { namePrefix: 'MIBCS' },
+            { namePrefix: 'MI_SCALE' },
+            { namePrefix: 'MI' },
+            { namePrefix: 'Mi' },
+            { namePrefix: 'XMTZC' },
+            { namePrefix: 'OKOK' },
+            { namePrefix: 'Scale' },
+          ],
+          optionalServices,
+        });
+      } else if (params.type === 'bp_b05') {
+        device = await bt.requestDevice({
+          filters: buildBpDeviceFilters(params.nameFilter),
+          optionalServices,
+        });
+      } else {
+        device = await bt.requestDevice({
+          acceptAllDevices: true,
+          optionalServices,
+        });
+      }
+    }
+
+    if (!device?.gatt) {
       return {
         result: {
           success: false,
@@ -973,205 +1031,169 @@ export async function connectRealBleDeviceStream(params: {
       };
     }
 
-    const server = await connectGattWithRetry(device, 3);
+    let server = await connectGattWithRetry(device, 3);
     const discoveredServices = await inspectDiscoveredServices(server);
     const batteryPct = await tryReadBatteryLevel(server);
     const deviceName = device.name || 'BLE-устройство';
+    const isEpisodicBle = params.type === 'bp_b05' || params.type === 'xiaomi_scale';
 
-    const cleanups: (() => void)[] = [];
+    const subscriptionCleanups: (() => void)[] = [];
+    const permanentCleanups: (() => void)[] = [];
     let writeChar: GattCharacteristicLike | undefined;
     let manualDisconnect = false;
     let setupComplete = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnecting = false;
 
-    const onGattDisconnected = () => {
-      if (!manualDisconnect && setupComplete) {
-        params.onDisconnect('BLE-соединение разорвано устройством.');
+    const clearSubscriptions = () => {
+      while (subscriptionCleanups.length > 0) {
+        const fn = subscriptionCleanups.pop();
+        try {
+          fn?.();
+        } catch {
+          // ignore
+        }
       }
     };
-    device.addEventListener?.('gattserverdisconnected', onGattDisconnected);
-    cleanups.push(() => {
-      device.removeEventListener?.('gattserverdisconnected', onGattDisconnected);
-    });
 
-    if (params.type === 'wahoo_tickr') {
-      let svc: GattServiceLike;
-      try {
-        svc = await server.getPrimaryService(0x180d);
-      } catch {
-        const svcHint = discoveredServices.length > 0 ? ` Сервисы: [${discoveredServices.join(', ')}].` : '';
-        throw new Error(
-          `На выбранном BLE-устройстве не найден профиль пульса Heart Rate (0x180D).${svcHint} Выберите именно пульсометр и активируйте его кнопкой.`
-        );
-      }
-      const hrChar = await svc.getCharacteristic(0x2a37);
-      const onNotify = (ev: { target: { value?: DataView } }) => {
-        const dv = ev.target?.value;
-        if (!dv) return;
-        const details = parseHeartRateDetails(dv);
-        if (!details) return;
-        if (details.bpm > 20 && details.bpm < 250) {
-          params.onPacket({
-            type: 'wahoo_tickr',
-            source: 'web_bluetooth',
-            timestamp: new Date().toISOString(),
-            deviceName,
-            batteryPct,
-            heartRateBpm: details.bpm,
-            sensorContact: details.sensorContact,
-          });
-        } else if (details.bpm === 0) {
-          params.onPacket({
-            type: 'wahoo_tickr',
-            source: 'web_bluetooth',
-            timestamp: new Date().toISOString(),
-            deviceName,
-            batteryPct,
-            heartRateBpm: 0,
-            sensorContact: details.sensorContact,
-          });
+    const bindChannelsForServer = async (srv: GattServerLike, svcsList: string[]) => {
+      clearSubscriptions();
+      if (params.type === 'wahoo_tickr') {
+        let svc: GattServiceLike;
+        try {
+          svc = await srv.getPrimaryService(0x180d);
+        } catch {
+          const svcHint = svcsList.length > 0 ? ` Сервисы: [${svcsList.join(', ')}].` : '';
+          throw new Error(
+            `На выбранном BLE-устройстве не найден профиль пульса Heart Rate (0x180D).${svcHint} Выберите именно пульсометр и активируйте его кнопкой.`
+          );
         }
-      };
-      hrChar.addEventListener('characteristicvaluechanged', onNotify);
-      await startNotificationsWithRetry(hrChar, 3);
-      cleanups.push(() => {
-        hrChar.removeEventListener('characteristicvaluechanged', onNotify);
-        hrChar.stopNotifications?.().catch(() => undefined);
-      });
-    } else if (params.type === 'xiaomi_scale') {
-      let boundCount = 0;
-
-      const emitMiScaleData = (dv: DataView, channelLabel: string) => {
-        const parsed = parseMiScale2Packet(dv);
-        if (parsed) {
-          params.onPacket({
-            type: 'xiaomi_scale',
-            source: 'web_bluetooth',
-            timestamp: new Date().toISOString(),
-            deviceName,
-            batteryPct,
-            weightKg: parsed.weightKg,
-            impedanceOhm: parsed.impedanceOhm,
-            stabilized: parsed.stabilized,
-          });
-        } else {
-          params.onProgress?.(`Сырой пакет весов (${channelLabel}): ${formatDataViewHex(dv)}`);
-        }
-      };
-
-      // 1. 0x181B Body Composition Service (0x2A9C + Xiaomi custom 2a2f + any notify char)
-      try {
-        const svc = await server.getPrimaryService(0x181b);
-        const charsToBind: GattCharacteristicLike[] = [];
-        const seenCharIds = new Set<string>();
-
-        if (svc.getCharacteristics) {
-          try {
-            const allChars = await svc.getCharacteristics();
-            for (const ch of allChars) {
-              if (!ch.properties || ch.properties.notify || ch.properties.indicate) {
-                charsToBind.push(ch);
-                if (ch.uuid) seenCharIds.add(ch.uuid.toLowerCase());
-              }
-            }
-          } catch {
-            // fallback to explicit UUIDs
-          }
-        }
-
-        for (const uuid of [0x2a9c, MI_SCALE_CUSTOM_CHAR] as (number | string)[]) {
-          try {
-            const ch = await svc.getCharacteristic(uuid);
-            const id = ch.uuid?.toLowerCase();
-            if (!id || !seenCharIds.has(id)) {
-              charsToBind.push(ch);
-              if (id) seenCharIds.add(id);
-            }
-          } catch {
-            // characteristic optional
-          }
-        }
-
-        for (const char of charsToBind) {
-          try {
-            const onNotify = (ev: { target: { value?: DataView } }) => {
-              const dv = ev.target?.value;
-              if (dv) emitMiScaleData(dv, `0x181B/${formatUuidShort(char.uuid)}`);
-            };
-            char.addEventListener('characteristicvaluechanged', onNotify);
-            await startNotificationsWithRetry(char, 3);
-            cleanups.push(() => {
-              char.removeEventListener('characteristicvaluechanged', onNotify);
-              char.stopNotifications?.().catch(() => undefined);
-            });
-            boundCount += 1;
-          } catch {
-            // ignore non-subscribable char
-          }
-        }
-      } catch {
-        // 0x181B GATT missing; try 0x181D & advertisements below
-      }
-
-      // 2. Standard 0x181D Weight Scale Service -> 0x2A9D
-      try {
-        const svc = await server.getPrimaryService(0x181d);
-        const char = await svc.getCharacteristic(0x2a9d);
+        const hrChar = await svc.getCharacteristic(0x2a37);
         const onNotify = (ev: { target: { value?: DataView } }) => {
           const dv = ev.target?.value;
-          if (!dv || dv.byteLength < 3) return;
-          if (dv.byteLength >= 13) {
-            const miParsed = parseMiScale2Packet(dv);
-            if (miParsed) {
-              emitMiScaleData(dv, '0x181D/0x2A9D');
-              return;
-            }
+          if (!dv) return;
+          const details = parseHeartRateDetails(dv);
+          if (!details) return;
+          if (details.bpm > 20 && details.bpm < 250) {
+            params.onPacket({
+              type: 'wahoo_tickr',
+              source: 'web_bluetooth',
+              timestamp: new Date().toISOString(),
+              deviceName,
+              batteryPct,
+              heartRateBpm: details.bpm,
+              sensorContact: details.sensorContact,
+            });
+          } else if (details.bpm === 0) {
+            params.onPacket({
+              type: 'wahoo_tickr',
+              source: 'web_bluetooth',
+              timestamp: new Date().toISOString(),
+              deviceName,
+              batteryPct,
+              heartRateBpm: 0,
+              sensorContact: details.sensorContact,
+            });
           }
-          const flags = dv.getUint8(0);
-          const rawW = dv.getUint16(1, true);
-          const isImperial = (flags & 0x01) !== 0;
-          const weightKg = Number((isImperial ? rawW * 0.01 * 0.453592 : rawW * 0.005).toFixed(2));
-          if (weightKg >= 2) {
+        };
+        hrChar.addEventListener('characteristicvaluechanged', onNotify);
+        await startNotificationsWithRetry(hrChar, 3);
+        subscriptionCleanups.push(() => {
+          hrChar.removeEventListener('characteristicvaluechanged', onNotify);
+          hrChar.stopNotifications?.().catch(() => undefined);
+        });
+      } else if (params.type === 'xiaomi_scale') {
+        let boundCount = 0;
+
+        const emitMiScaleData = (dv: DataView, channelLabel: string) => {
+          const parsed = parseMiScale2Packet(dv);
+          if (parsed) {
             params.onPacket({
               type: 'xiaomi_scale',
               source: 'web_bluetooth',
               timestamp: new Date().toISOString(),
               deviceName,
               batteryPct,
-              weightKg,
-              stabilized: true,
+              weightKg: parsed.weightKg,
+              impedanceOhm: parsed.impedanceOhm,
+              stabilized: parsed.stabilized,
             });
+          } else {
+            params.onProgress?.(`Сырой пакет весов (${channelLabel}): ${formatDataViewHex(dv)}`);
           }
         };
-        char.addEventListener('characteristicvaluechanged', onNotify);
-        await startNotificationsWithRetry(char, 3);
-        cleanups.push(() => {
-          char.removeEventListener('characteristicvaluechanged', onNotify);
-          char.stopNotifications?.().catch(() => undefined);
-        });
-        boundCount += 1;
-      } catch {
-        // 0x181D optional
-      }
 
-      // 2b. OKOK custom Scale Service (80d78b1d-0a8d-afb6-157d-93fd60d99bf4)
-      try {
-        const okokSvc = await server.getPrimaryService(OKOK_SCALE_SERVICE);
-        const chars = okokSvc.getCharacteristics ? await okokSvc.getCharacteristics() : [];
-        const emitOkokData = (dv: DataView) => {
-          if (dv.byteLength >= 10) {
-            const miParsed = parseMiScale2Packet(dv);
-            if (miParsed) {
-              emitMiScaleData(dv, 'OKOK');
-              return;
+        try {
+          const svc = await srv.getPrimaryService(0x181b);
+          const charsToBind: GattCharacteristicLike[] = [];
+          const seenCharIds = new Set<string>();
+
+          if (svc.getCharacteristics) {
+            try {
+              const allChars = await svc.getCharacteristics();
+              for (const ch of allChars) {
+                if (!ch.properties || ch.properties.notify || ch.properties.indicate) {
+                  charsToBind.push(ch);
+                  if (ch.uuid) seenCharIds.add(ch.uuid.toLowerCase());
+                }
+              }
+            } catch {
+              // fallback to explicit UUIDs
             }
           }
-          if (dv.byteLength >= 3) {
+
+          for (const uuid of [0x2a9c, MI_SCALE_CUSTOM_CHAR] as (number | string)[]) {
+            try {
+              const ch = await svc.getCharacteristic(uuid);
+              const id = ch.uuid?.toLowerCase();
+              if (!id || !seenCharIds.has(id)) {
+                charsToBind.push(ch);
+                if (id) seenCharIds.add(id);
+              }
+            } catch {
+              // characteristic optional
+            }
+          }
+
+          for (const char of charsToBind) {
+            try {
+              const onNotify = (ev: { target: { value?: DataView } }) => {
+                const dv = ev.target?.value;
+                if (dv) emitMiScaleData(dv, `0x181B/${formatUuidShort(char.uuid)}`);
+              };
+              char.addEventListener('characteristicvaluechanged', onNotify);
+              await startNotificationsWithRetry(char, 3);
+              subscriptionCleanups.push(() => {
+                char.removeEventListener('characteristicvaluechanged', onNotify);
+                char.stopNotifications?.().catch(() => undefined);
+              });
+              boundCount += 1;
+            } catch {
+              // ignore non-subscribable char
+            }
+          }
+        } catch {
+          // 0x181B GATT missing; try 0x181D & advertisements below
+        }
+
+        try {
+          const svc = await srv.getPrimaryService(0x181d);
+          const char = await svc.getCharacteristic(0x2a9d);
+          const onNotify = (ev: { target: { value?: DataView } }) => {
+            const dv = ev.target?.value;
+            if (!dv || dv.byteLength < 3) return;
+            if (dv.byteLength >= 13) {
+              const miParsed = parseMiScale2Packet(dv);
+              if (miParsed) {
+                emitMiScaleData(dv, '0x181D/0x2A9D');
+                return;
+              }
+            }
             const flags = dv.getUint8(0);
-            const isImperial = (flags & 0x01) !== 0;
             const rawW = dv.getUint16(1, true);
-            const kg = isImperial ? (rawW / 100) * 0.453592 : rawW / 100;
-            const weightKg = Number(kg.toFixed(2));
-            if (weightKg >= 2 && weightKg <= 350) {
+            const isImperial = (flags & 0x01) !== 0;
+            const weightKg = Number((isImperial ? rawW * 0.01 * 0.453592 : rawW * 0.005).toFixed(2));
+            if (weightKg >= 2) {
               params.onPacket({
                 type: 'xiaomi_scale',
                 source: 'web_bluetooth',
@@ -1181,187 +1203,293 @@ export async function connectRealBleDeviceStream(params: {
                 weightKg,
                 stabilized: true,
               });
-              return;
-            }
-          }
-          params.onProgress?.(`Сырой пакет OKOK: ${formatDataViewHex(dv)}`);
-        };
-
-        let okokBound = false;
-        for (const ch of chars) {
-          if (!ch.properties || ch.properties.notify || ch.properties.indicate) {
-            try {
-              const onNotify = (ev: { target: { value?: DataView } }) => {
-                const dv = ev.target?.value;
-                if (dv) emitOkokData(dv);
-              };
-              ch.addEventListener('characteristicvaluechanged', onNotify);
-              await startNotificationsWithRetry(ch, 3);
-              cleanups.push(() => {
-                ch.removeEventListener('characteristicvaluechanged', onNotify);
-                ch.stopNotifications?.().catch(() => undefined);
-              });
-              boundCount += 1;
-              okokBound = true;
-            } catch {
-              // try next characteristic
-            }
-          }
-        }
-
-        if (!okokBound) {
-          for (const ch of chars) {
-            if (ch.properties?.read && ch.readValue) {
-              try {
-                const dv = await ch.readValue();
-                if (dv) emitOkokData(dv);
-                boundCount += 1;
-                break;
-              } catch {
-                // ignore unreadable characteristic
-              }
-            }
-          }
-        }
-      } catch {
-        // OKOK service optional
-      }
-
-      // 3. Passive BLE 0x181B advertisement listener (Chrome watchAdvertisements)
-      if (typeof device.watchAdvertisements === 'function') {
-        try {
-          const onAdv = (ev?: BluetoothAdvertisingEventLike) => {
-            const sd = ev?.serviceData;
-            if (!sd) return;
-            for (const [key, dv] of sd.entries()) {
-              const keyStr = String(key).toLowerCase();
-              if (keyStr.includes('181b') || key === 0x181b) {
-                emitMiScaleData(dv, 'ADV-0x181B');
-              }
             }
           };
-          device.addEventListener?.('advertisementreceived', onAdv);
-          await device.watchAdvertisements();
-          cleanups.push(() => {
-            device.removeEventListener?.('advertisementreceived', onAdv);
+          char.addEventListener('characteristicvaluechanged', onNotify);
+          await startNotificationsWithRetry(char, 3);
+          subscriptionCleanups.push(() => {
+            char.removeEventListener('characteristicvaluechanged', onNotify);
+            char.stopNotifications?.().catch(() => undefined);
           });
           boundCount += 1;
         } catch {
-          // watchAdvertisements may be disabled by user/browser flags; GATT still works
+          // 0x181D optional
         }
-      }
 
-      if (boundCount === 0) {
-        throw new Error(
-          'На весах не найдены активные BLE-сервисы (0x181B / 0x181D / OKOK). Встаньте на весы для пробуждения экрана и закройте приложение Zepp Life / Mi Fit на телефоне.'
-        );
-      }
-    } else if (params.type === 'bp_b05') {
-      const unbindBp = await subscribeBloodPressureCharacteristics(
-        server,
-        (parsed) => {
-          params.onPacket({
-            type: 'bp_b05',
-            source: 'web_bluetooth',
-            timestamp: new Date().toISOString(),
-            deviceName,
-            batteryPct,
-            sys: parsed.sys,
-            dia: parsed.dia,
-            map: Number.isFinite(parsed.map)
-              ? parsed.map
-              : Math.round(parsed.dia + (parsed.sys - parsed.dia) / 3),
-            pulse: parsed.pulse,
-          });
-        },
-        (hex, svcLabel) => {
-          params.onProgress?.(`Сырой пакет (${svcLabel}): ${hex}`);
-        },
-        params.onProgress,
-        discoveredServices
-      );
-      cleanups.push(unbindBp);
-    } else if (params.type === 'myoblue_emg') {
-      const resolved = await resolveUartNotifyAndWriteChars(server);
-      writeChar = resolved.writeChar;
-      const onNotify = (ev: { target: { value?: DataView } }) => {
-        const dv = ev.target?.value;
-        if (!dv) return;
-        const parsed = parseMyoBluePacket(dv);
-        if (parsed) {
-          params.onPacket({
-            type: 'myoblue_emg',
-            source: 'web_bluetooth',
-            timestamp: new Date().toISOString(),
-            deviceName,
-            batteryPct,
-            emgCh1Mv: parsed.ch1Mv,
-            emgCh2Mv: parsed.ch2Mv,
-          });
+        try {
+          const okokSvc = await srv.getPrimaryService(OKOK_SCALE_SERVICE);
+          const chars = okokSvc.getCharacteristics ? await okokSvc.getCharacteristics() : [];
+          const emitOkokData = (dv: DataView) => {
+            if (dv.byteLength >= 10) {
+              const miParsed = parseMiScale2Packet(dv);
+              if (miParsed) {
+                emitMiScaleData(dv, 'OKOK');
+                return;
+              }
+            }
+            if (dv.byteLength >= 3) {
+              const flags = dv.getUint8(0);
+              const isImperial = (flags & 0x01) !== 0;
+              const rawW = dv.getUint16(1, true);
+              const kg = isImperial ? (rawW / 100) * 0.453592 : rawW / 100;
+              const weightKg = Number(kg.toFixed(2));
+              if (weightKg >= 2 && weightKg <= 350) {
+                params.onPacket({
+                  type: 'xiaomi_scale',
+                  source: 'web_bluetooth',
+                  timestamp: new Date().toISOString(),
+                  deviceName,
+                  batteryPct,
+                  weightKg,
+                  stabilized: true,
+                });
+                return;
+              }
+            }
+            params.onProgress?.(`Сырой пакет OKOK: ${formatDataViewHex(dv)}`);
+          };
+
+          let okokBound = false;
+          for (const ch of chars) {
+            if (!ch.properties || ch.properties.notify || ch.properties.indicate) {
+              try {
+                const onNotify = (ev: { target: { value?: DataView } }) => {
+                  const dv = ev.target?.value;
+                  if (dv) emitOkokData(dv);
+                };
+                ch.addEventListener('characteristicvaluechanged', onNotify);
+                await startNotificationsWithRetry(ch, 3);
+                subscriptionCleanups.push(() => {
+                  ch.removeEventListener('characteristicvaluechanged', onNotify);
+                  ch.stopNotifications?.().catch(() => undefined);
+                });
+                boundCount += 1;
+                okokBound = true;
+              } catch {
+                // try next characteristic
+              }
+            }
+          }
+
+          if (!okokBound) {
+            for (const ch of chars) {
+              if (ch.properties?.read && ch.readValue) {
+                try {
+                  const dv = await ch.readValue();
+                  if (dv) emitOkokData(dv);
+                  boundCount += 1;
+                  break;
+                } catch {
+                  // ignore unreadable characteristic
+                }
+              }
+            }
+          }
+        } catch {
+          // OKOK service optional
         }
-      };
-      resolved.notifyChar.addEventListener('characteristicvaluechanged', onNotify);
-      await startNotificationsWithRetry(resolved.notifyChar, 3);
-      cleanups.push(() => {
-        resolved.notifyChar.removeEventListener('characteristicvaluechanged', onNotify);
-        resolved.notifyChar.stopNotifications?.().catch(() => undefined);
-      });
-    } else if (params.type === 'esp32_limbs') {
-      const resolved = await resolveUartNotifyAndWriteChars(server);
-      writeChar = resolved.writeChar;
-      let textBuf = '';
-      const onNotify = (ev: { target: { value?: DataView } }) => {
-        const dv = ev.target?.value;
-        if (!dv) return;
-        if (dv.byteLength === 16) {
-          // 4 x Float32 little-endian fast binary mode
-          const lh = Number(dv.getFloat32(0, true).toFixed(1));
-          const rh = Number(dv.getFloat32(4, true).toFixed(1));
-          const lf = Number(dv.getFloat32(8, true).toFixed(1));
-          const rf = Number(dv.getFloat32(12, true).toFixed(1));
-          if ([lh, rh, lf, rf].every((v) => Number.isFinite(v) && v >= -100 && v <= 3000)) {
+
+        if (typeof device.watchAdvertisements === 'function') {
+          try {
+            const onAdv = (ev?: BluetoothAdvertisingEventLike) => {
+              const sd = ev?.serviceData;
+              if (!sd) return;
+              for (const [key, dv] of sd.entries()) {
+                const keyStr = String(key).toLowerCase();
+                if (keyStr.includes('181b') || key === 0x181b) {
+                  emitMiScaleData(dv, 'ADV-0x181B');
+                }
+              }
+            };
+            device.addEventListener?.('advertisementreceived', onAdv);
+            await device.watchAdvertisements();
+            subscriptionCleanups.push(() => {
+              device.removeEventListener?.('advertisementreceived', onAdv);
+            });
+            boundCount += 1;
+          } catch {
+            // watchAdvertisements may be disabled by browser flags; GATT still works
+          }
+        }
+
+        if (boundCount === 0) {
+          throw new Error(
+            'На весах не найдены активные BLE-сервисы (0x181B / 0x181D / OKOK). Встаньте на весы для пробуждения экрана и закройте приложение Zepp Life / Mi Fit на телефоне.'
+          );
+        }
+      } else if (params.type === 'bp_b05') {
+        const unbindBp = await subscribeBloodPressureCharacteristics(
+          srv,
+          (parsed) => {
             params.onPacket({
-              type: 'esp32_limbs',
+              type: 'bp_b05',
               source: 'web_bluetooth',
               timestamp: new Date().toISOString(),
               deviceName,
               batteryPct,
-              lh,
-              rh,
-              lf,
-              rf,
+              sys: parsed.sys,
+              dia: parsed.dia,
+              map: Number.isFinite(parsed.map)
+                ? parsed.map
+                : Math.round(parsed.dia + (parsed.sys - parsed.dia) / 3),
+              pulse: parsed.pulse,
             });
-            return;
-          }
-        }
-        textBuf += new TextDecoder().decode(dv.buffer.slice(dv.byteOffset, dv.byteOffset + dv.byteLength));
-        const lines = textBuf.split(/\r?\n/);
-        textBuf = lines.pop() || '';
-        for (const line of lines) {
-          const parsed = parseEsp32TextOrJsonLine(line);
+          },
+          (hex, svcLabel) => {
+            params.onProgress?.(`Сырой пакет (${svcLabel}): ${hex}`);
+          },
+          params.onProgress,
+          svcsList
+        );
+        subscriptionCleanups.push(unbindBp);
+      } else if (params.type === 'myoblue_emg') {
+        const resolved = await resolveUartNotifyAndWriteChars(srv);
+        writeChar = resolved.writeChar;
+        const onNotify = (ev: { target: { value?: DataView } }) => {
+          const dv = ev.target?.value;
+          if (!dv) return;
+          const parsed = parseMyoBluePacket(dv);
           if (parsed) {
             params.onPacket({
-              type: 'esp32_limbs',
+              type: 'myoblue_emg',
               source: 'web_bluetooth',
               timestamp: new Date().toISOString(),
               deviceName,
-              batteryPct: parsed.batteryPct ?? batteryPct,
-              lh: parsed.lh,
-              rh: parsed.rh,
-              lf: parsed.lf,
-              rf: parsed.rf,
+              batteryPct,
+              emgCh1Mv: parsed.ch1Mv,
+              emgCh2Mv: parsed.ch2Mv,
             });
           }
+        };
+        resolved.notifyChar.addEventListener('characteristicvaluechanged', onNotify);
+        await startNotificationsWithRetry(resolved.notifyChar, 3);
+        subscriptionCleanups.push(() => {
+          resolved.notifyChar.removeEventListener('characteristicvaluechanged', onNotify);
+          resolved.notifyChar.stopNotifications?.().catch(() => undefined);
+        });
+      } else if (params.type === 'esp32_limbs') {
+        const resolved = await resolveUartNotifyAndWriteChars(srv);
+        writeChar = resolved.writeChar;
+        let textBuf = '';
+        const onNotify = (ev: { target: { value?: DataView } }) => {
+          const dv = ev.target?.value;
+          if (!dv) return;
+          if (dv.byteLength === 16) {
+            const lh = Number(dv.getFloat32(0, true).toFixed(1));
+            const rh = Number(dv.getFloat32(4, true).toFixed(1));
+            const lf = Number(dv.getFloat32(8, true).toFixed(1));
+            const rf = Number(dv.getFloat32(12, true).toFixed(1));
+            if ([lh, rh, lf, rf].every((v) => Number.isFinite(v) && v >= -100 && v <= 3000)) {
+              params.onPacket({
+                type: 'esp32_limbs',
+                source: 'web_bluetooth',
+                timestamp: new Date().toISOString(),
+                deviceName,
+                batteryPct,
+                lh,
+                rh,
+                lf,
+                rf,
+              });
+              return;
+            }
+          }
+          textBuf += new TextDecoder().decode(dv.buffer.slice(dv.byteOffset, dv.byteOffset + dv.byteLength));
+          const lines = textBuf.split(/\r?\n/);
+          textBuf = lines.pop() || '';
+          for (const line of lines) {
+            const parsed = parseEsp32TextOrJsonLine(line);
+            if (parsed) {
+              params.onPacket({
+                type: 'esp32_limbs',
+                source: 'web_bluetooth',
+                timestamp: new Date().toISOString(),
+                deviceName,
+                batteryPct: parsed.batteryPct ?? batteryPct,
+                lh: parsed.lh,
+                rh: parsed.rh,
+                lf: parsed.lf,
+                rf: parsed.rf,
+              });
+            }
+          }
+        };
+        resolved.notifyChar.addEventListener('characteristicvaluechanged', onNotify);
+        await startNotificationsWithRetry(resolved.notifyChar, 3);
+        subscriptionCleanups.push(() => {
+          resolved.notifyChar.removeEventListener('characteristicvaluechanged', onNotify);
+          resolved.notifyChar.stopNotifications?.().catch(() => undefined);
+        });
+      }
+    };
+
+    const tryReconnectOnce = async (): Promise<boolean> => {
+      if (manualDisconnect || reconnecting || !device.gatt) return false;
+      reconnecting = true;
+      try {
+        if (device.gatt.connected) return true;
+        server = await device.gatt.connect();
+        await new Promise((r) => setTimeout(r, 350));
+        const svcs = await inspectDiscoveredServices(server, 2);
+        await bindChannelsForServer(server, svcs.length > 0 ? svcs : discoveredServices);
+        params.onReconnected?.(
+          params.type === 'bp_b05'
+            ? `Тонометр (${deviceName}) активен — приём данных замера`
+            : `Весы (${deviceName}) активны — приём взвешивания`
+        );
+        return true;
+      } catch {
+        return false;
+      } finally {
+        reconnecting = false;
+      }
+    };
+
+    const scheduleStandbyReconnect = () => {
+      if (manualDisconnect || !isEpisodicBle) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(async () => {
+        if (manualDisconnect) return;
+        const ok = await tryReconnectOnce();
+        if (!ok && !manualDisconnect && !device.gatt?.connected) {
+          scheduleStandbyReconnect();
+        }
+      }, 2400);
+    };
+
+    if (isEpisodicBle && typeof device.watchAdvertisements === 'function') {
+      const onWakeAdv = () => {
+        if (!manualDisconnect && !device.gatt?.connected && !reconnecting) {
+          void tryReconnectOnce();
         }
       };
-      resolved.notifyChar.addEventListener('characteristicvaluechanged', onNotify);
-      await startNotificationsWithRetry(resolved.notifyChar, 3);
-      cleanups.push(() => {
-        resolved.notifyChar.removeEventListener('characteristicvaluechanged', onNotify);
-        resolved.notifyChar.stopNotifications?.().catch(() => undefined);
+      device.addEventListener?.('advertisementreceived', onWakeAdv);
+      device.watchAdvertisements().catch(() => undefined);
+      permanentCleanups.push(() => {
+        device.removeEventListener?.('advertisementreceived', onWakeAdv);
       });
     }
 
+    const onGattDisconnected = () => {
+      if (manualDisconnect || !setupComplete) return;
+      clearSubscriptions();
+      if (isEpisodicBle) {
+        const standbyText =
+          params.type === 'bp_b05'
+            ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+            : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`;
+        params.onStandby?.(standbyText);
+        scheduleStandbyReconnect();
+      } else {
+        params.onDisconnect('BLE-соединение разорвано устройством.');
+      }
+    };
+    device.addEventListener?.('gattserverdisconnected', onGattDisconnected);
+    permanentCleanups.push(() => {
+      device.removeEventListener?.('gattserverdisconnected', onGattDisconnected);
+    });
+
+    await bindChannelsForServer(server, discoveredServices);
     setupComplete = true;
     const svcSuffix = discoveredServices.length > 0 ? ` [${discoveredServices.join(', ')}]` : '';
 
@@ -1369,6 +1497,7 @@ export async function connectRealBleDeviceStream(params: {
       result: {
         success: true,
         deviceName,
+        webBleDeviceId: device.id,
         mode: 'web_bluetooth',
         batteryPct,
         discoveredServices,
@@ -1377,11 +1506,17 @@ export async function connectRealBleDeviceStream(params: {
       handle: {
         disconnect: async () => {
           manualDisconnect = true;
-          cleanups.forEach((fn) => fn());
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          clearSubscriptions();
+          permanentCleanups.forEach((fn) => fn());
           if (device.gatt?.connected) {
             device.gatt.disconnect?.();
           }
         },
+        reconnect: tryReconnectOnce,
         sendCommand: writeChar?.writeValue
           ? async (cmd: string) => {
               const bytes = new TextEncoder().encode(cmd);
@@ -1656,6 +1791,7 @@ export interface BleBpMeasurementResult {
   cancelled?: boolean;
   mode: 'web_bluetooth' | 'native_bluetooth';
   deviceName: string;
+  webBleDeviceId?: string;
   sys: number;
   dia: number;
   map: number;
@@ -1970,17 +2106,21 @@ export async function connectNativeBluetoothStream(params: {
   deviceId: string;
   deviceName?: string;
   address?: string;
+  addressType?: 'public' | 'random' | 'unspecified';
   port?: string;
   protocol?: NativeBluetoothProtocol;
   baudRate?: number;
   onPacket: (packet: LiveHardwarePacket) => void;
   onProgress?: (msg: string) => void;
+  onStandby?: (msg: string) => void;
+  onReconnected?: (msg: string) => void;
   onDisconnect: (reason?: string) => void;
 }): Promise<{ result: BlePairResult; handle?: ActiveHardwareHandle }> {
   const targetAddress = params.address || params.port || params.deviceId;
   const displayName = params.deviceName || targetAddress || 'Штатный Bluetooth';
   const protocol = params.protocol || 'auto';
   const textBufRef = { current: '' };
+  const isEpisodicBle = params.type === 'bp_b05' || params.type === 'xiaomi_scale';
 
   // 1. Android Native Bluetooth Bridge (WebView / Capacitor APK)
   if (typeof window !== 'undefined' && window.EtalonNativeBluetooth?.isAvailable?.()) {
@@ -1998,35 +2138,63 @@ export async function connectNativeBluetoothStream(params: {
     return new Promise((resolve) => {
       let settled = false;
       let manualDisconnect = false;
+      let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let reconnectInFlight = false;
+
+      const tryAndroidReconnect = async (): Promise<boolean> => {
+        if (manualDisconnect || reconnectInFlight) return false;
+        reconnectInFlight = true;
+        try {
+          bridge.connect(targetAddress, params.type, protocol);
+          return true;
+        } catch {
+          return false;
+        } finally {
+          reconnectInFlight = false;
+        }
+      };
 
       const listener = (ev: NativeBluetoothBridgeEvent) => {
         if (ev.address && ev.address !== targetAddress && ev.equipmentType !== params.type) {
           return;
         }
-        if (ev.type === 'connected' && !settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve({
-            result: {
-              success: true,
-              deviceName: ev.deviceName || displayName,
-              mode: 'native_bluetooth',
-              discoveredServices: ev.services,
-              message: `Подключено через штатный Bluetooth Android (${ev.protocol === 'spp' ? 'Classic SPP' : 'BLE GATT'}): ${ev.deviceName || displayName}.`,
-            },
-            handle: {
-              disconnect: async () => {
-                manualDisconnect = true;
-                nativeAndroidListeners.delete(listener);
-                bridge.disconnect(targetAddress);
+        if (ev.type === 'connected') {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve({
+              result: {
+                success: true,
+                deviceName: ev.deviceName || displayName,
+                mode: 'native_bluetooth',
+                discoveredServices: ev.services,
+                message: `Подключено через штатный Bluetooth Android (${ev.protocol === 'spp' ? 'Classic SPP' : 'BLE GATT'}): ${ev.deviceName || displayName}.`,
               },
-              sendCommand: bridge.write
-                ? async (cmd: string) => {
-                    bridge.write?.(targetAddress, cmd);
+              handle: {
+                disconnect: async () => {
+                  manualDisconnect = true;
+                  if (reconnectTimer) {
+                    clearTimeout(reconnectTimer);
+                    reconnectTimer = null;
                   }
-                : undefined,
-            },
-          });
+                  nativeAndroidListeners.delete(listener);
+                  bridge.disconnect(targetAddress);
+                },
+                reconnect: tryAndroidReconnect,
+                sendCommand: bridge.write
+                  ? async (cmd: string) => {
+                      bridge.write?.(targetAddress, cmd);
+                    }
+                  : undefined,
+              },
+            });
+          } else {
+            params.onReconnected?.(
+              params.type === 'bp_b05'
+                ? `Тонометр (${ev.deviceName || displayName}) активен — приём данных замера`
+                : `Весы (${ev.deviceName || displayName}) активны — приём взвешивания`
+            );
+          }
         } else if (ev.type === 'data') {
           decodeNativeBluetoothPayload({
             type: params.type,
@@ -2051,12 +2219,18 @@ export async function connectNativeBluetoothStream(params: {
                 message: ev.message || 'Ошибка подключения через штатный Bluetooth Android.',
               },
             });
+          } else if (isEpisodicBle && params.onStandby) {
+            params.onStandby(
+              params.type === 'bp_b05'
+                ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете.`
+                : `Весы (${displayName}) в режиме ожидания — встаньте на платформу.`
+            );
           } else {
             params.onProgress?.(ev.message || 'Ошибка Android Bluetooth');
           }
         } else if (ev.type === 'disconnected') {
-          nativeAndroidListeners.delete(listener);
           if (!settled) {
+            nativeAndroidListeners.delete(listener);
             settled = true;
             clearTimeout(timer);
             resolve({
@@ -2067,7 +2241,20 @@ export async function connectNativeBluetoothStream(params: {
               },
             });
           } else if (!manualDisconnect) {
-            params.onDisconnect(ev.reason || 'Штатное Bluetooth-соединение Android завершено.');
+            if (isEpisodicBle && params.onStandby) {
+              params.onStandby(
+                params.type === 'bp_b05'
+                  ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете.`
+                  : `Весы (${displayName}) в режиме ожидания — встаньте на платформу.`
+              );
+              if (reconnectTimer) clearTimeout(reconnectTimer);
+              reconnectTimer = setTimeout(() => {
+                if (!manualDisconnect) void tryAndroidReconnect();
+              }, 2600);
+            } else {
+              nativeAndroidListeners.delete(listener);
+              params.onDisconnect(ev.reason || 'Штатное Bluetooth-соединение Android завершено.');
+            }
           }
         }
       };
@@ -2096,6 +2283,51 @@ export async function connectNativeBluetoothStream(params: {
   if (typeof window !== 'undefined' && window.praviloDesktop?.bluetooth) {
     const deskBt = window.praviloDesktop.bluetooth;
     let manualDisconnect = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnecting = false;
+
+    const tryDesktopReconnect = async (): Promise<boolean> => {
+      if (manualDisconnect || reconnecting) return false;
+      reconnecting = true;
+      try {
+        const next = await deskBt.connect({
+          type: params.type,
+          deviceId: params.deviceId,
+          deviceName: displayName,
+          address: params.address,
+          addressType: params.addressType,
+          port: params.port,
+          protocol,
+          baudRate: params.baudRate,
+        });
+        if (next.success) {
+          params.onReconnected?.(
+            params.type === 'bp_b05'
+              ? `Тонометр (${next.deviceName || displayName}) активен — приём данных замера`
+              : `Весы (${next.deviceName || displayName}) активны — приём взвешивания`
+          );
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      } finally {
+        reconnecting = false;
+      }
+    };
+
+    const scheduleDesktopStandbyReconnect = () => {
+      if (manualDisconnect || !isEpisodicBle) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(async () => {
+        if (manualDisconnect) return;
+        const ok = await tryDesktopReconnect();
+        if (!ok && !manualDisconnect) {
+          scheduleDesktopStandbyReconnect();
+        }
+      }, 2800);
+    };
+
     const unsub = deskBt.onEvent((ev) => {
       if (ev.equipmentType && ev.equipmentType !== params.type) return;
       if (ev.type === 'data') {
@@ -2111,8 +2343,17 @@ export async function connectNativeBluetoothStream(params: {
           onProgress: params.onProgress,
         });
       } else if (ev.type === 'disconnected' && !manualDisconnect) {
-        unsub();
-        params.onDisconnect(ev.reason || 'Штатное Bluetooth-соединение ПК завершено.');
+        if (isEpisodicBle && params.onStandby) {
+          params.onStandby(
+            params.type === 'bp_b05'
+              ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              : `Весы (${displayName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
+          );
+          scheduleDesktopStandbyReconnect();
+        } else {
+          unsub();
+          params.onDisconnect(ev.reason || 'Штатное Bluetooth-соединение ПК завершено.');
+        }
       }
     });
 
@@ -2121,6 +2362,7 @@ export async function connectNativeBluetoothStream(params: {
       deviceId: params.deviceId,
       deviceName: displayName,
       address: params.address,
+      addressType: params.addressType,
       port: params.port,
       protocol,
       baudRate: params.baudRate,
@@ -2136,6 +2378,8 @@ export async function connectNativeBluetoothStream(params: {
           acceptAllDevices: true,
           onPacket: params.onPacket,
           onProgress: params.onProgress,
+          onStandby: params.onStandby,
+          onReconnected: params.onReconnected,
           onDisconnect: params.onDisconnect,
         });
       }
@@ -2158,9 +2402,14 @@ export async function connectNativeBluetoothStream(params: {
       handle: {
         disconnect: async () => {
           manualDisconnect = true;
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
           unsub();
           await deskBt.disconnect(params.type);
         },
+        reconnect: tryDesktopReconnect,
         sendCommand: async (cmd: string) => {
           await deskBt.write(params.type, cmd);
         },
@@ -2185,6 +2434,7 @@ export async function connectNativeBluetoothStream(params: {
       deviceName: string;
       protocol: 'gatt' | 'spp';
       message: string;
+      fallbackToWebBluetooth?: boolean;
     }>('/api/hardware/native-bluetooth/connect', {
       method: 'POST',
       body: JSON.stringify({
@@ -2192,14 +2442,50 @@ export async function connectNativeBluetoothStream(params: {
         deviceId: params.deviceId || targetAddress,
         deviceName: displayName,
         address: params.address,
+        addressType: params.addressType,
         port: params.port,
         protocol,
         baudRate: params.baudRate,
       }),
     });
+
+    if (!res.success && res.fallbackToWebBluetooth) {
+      if (getNavigatorBluetooth()) {
+        params.onProgress?.('Переключение на прямой Web Bluetooth (BLE GATT)...');
+        return connectRealBleDeviceStream({
+          type: params.type,
+          acceptAllDevices: true,
+          onPacket: params.onPacket,
+          onProgress: params.onProgress,
+          onStandby: params.onStandby,
+          onReconnected: params.onReconnected,
+          onDisconnect: params.onDisconnect,
+        });
+      }
+      return {
+        result: {
+          success: false,
+          mode: 'native_bluetooth',
+          message:
+            res.message ||
+            'На текущей ОС подключение BLE-датчика доступно через Web Bluetooth в браузере Chrome/Edge (в отдельной вкладке) или в десктопном приложении.',
+        },
+      };
+    }
+
+    if (!res.success) {
+      return {
+        result: {
+          success: false,
+          mode: 'native_bluetooth',
+          message: res.message || 'Не удалось подключить устройство через штатный Bluetooth ОС.',
+        },
+      };
+    }
+
     return {
       result: {
-        success: res.success,
+        success: true,
         deviceName: res.deviceName || displayName,
         mode: 'native_bluetooth',
         message: res.message,
@@ -2210,6 +2496,26 @@ export async function connectNativeBluetoothStream(params: {
             method: 'POST',
             body: JSON.stringify({ type: params.type }),
           }).catch(() => undefined);
+        },
+        reconnect: async () => {
+          try {
+            const next = await apiRequest<{ success: boolean }>('/api/hardware/native-bluetooth/connect', {
+              method: 'POST',
+              body: JSON.stringify({
+                type: params.type,
+                deviceId: params.deviceId || targetAddress,
+                deviceName: displayName,
+                address: params.address,
+                addressType: params.addressType,
+                port: params.port,
+                protocol,
+                baudRate: params.baudRate,
+              }),
+            });
+            return Boolean(next.success);
+          } catch {
+            return false;
+          }
         },
         sendCommand: async (cmd: string) => {
           await apiRequest('/api/hardware/native-bluetooth/write', {
@@ -2353,8 +2659,13 @@ export async function measureBloodPressureBle(opts?: {
 
   try {
     const optionalServices = SERVICE_UUIDS.bp_b05;
+    const isElectronDesktop =
+      typeof window !== 'undefined' && Boolean(window.praviloDesktop?.isDesktopApp);
+    const useAcceptAll = Boolean(
+      opts?.acceptAllDevices || (isElectronDesktop && !opts?.nameFilter?.trim())
+    );
     selectedDevice = await bt.requestDevice(
-      opts?.acceptAllDevices
+      useAcceptAll
         ? { acceptAllDevices: true, optionalServices }
         : { filters: buildBpDeviceFilters(opts?.nameFilter), optionalServices }
     );
@@ -2380,8 +2691,22 @@ export async function measureBloodPressureBle(opts?: {
 
     const reading = await new Promise<{ sys: number; dia: number; map: number; pulse?: number }>(
       (resolve, reject) => {
-        const timeout = setTimeout(() => {
+        let settled = false;
+        let retryTimer: ReturnType<typeof setTimeout> | null = null;
+        let dropRetries = 0;
+
+        const cleanupListeners = () => {
+          if (retryTimer) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
+          }
           selectedDevice?.removeEventListener?.('gattserverdisconnected', onGattDrop);
+        };
+
+        const timeout = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
           reject(
             new Error(
               lastRawDebug
@@ -2391,8 +2716,65 @@ export async function measureBloodPressureBle(opts?: {
           );
         }, 60000);
 
+        const attachToServer = async (srv: GattServerLike) => {
+          const svcs = await inspectDiscoveredServices(srv, 2);
+          const unbind = await subscribeBloodPressureCharacteristics(
+            srv,
+            (parsed) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+              cleanupListeners();
+              resolve(parsed);
+            },
+            (hex, svc) => {
+              lastRawDebug = `${svc}: ${hex}`;
+              opts?.onProgress?.(`Сырой пакет (${svc}): ${hex}`);
+            },
+            opts?.onProgress,
+            svcs.length > 0 ? svcs : discoveredServices
+          );
+          unbindBp = () => {
+            cleanupListeners();
+            unbind();
+          };
+        };
+
         const onGattDrop = () => {
+          if (settled) return;
+          if (dropRetries < 4) {
+            dropRetries += 1;
+            opts?.onProgress?.(
+              `Тонометр (${deviceName}) перешёл в ожидание (${dropRetries}/4) — переподключение, нажмите START или MEM...`
+            );
+            retryTimer = setTimeout(async () => {
+              if (settled || !selectedDevice) return;
+              try {
+                const nextSrv = await connectGattWithRetry(selectedDevice, 1);
+                if (!settled) {
+                  await attachToServer(nextSrv);
+                  opts?.onProgress?.(`Тонометр (${deviceName}) снова активен — ожидание результата...`);
+                }
+              } catch {
+                if (!settled && dropRetries >= 4) {
+                  settled = true;
+                  clearTimeout(timeout);
+                  cleanupListeners();
+                  reject(
+                    new Error(
+                      lastRawDebug
+                        ? `Тонометр (${deviceName}) завершил связь до финального пакета. Полученные байты: [${lastRawDebug}].`
+                        : 'GATT server is disconnected during measurement'
+                    )
+                  );
+                }
+              }
+            }, 1200);
+            return;
+          }
+          settled = true;
           clearTimeout(timeout);
+          cleanupListeners();
           reject(
             new Error(
               lastRawDebug
@@ -2403,30 +2785,15 @@ export async function measureBloodPressureBle(opts?: {
         };
         selectedDevice?.addEventListener?.('gattserverdisconnected', onGattDrop);
 
-        subscribeBloodPressureCharacteristics(
-          server,
-          (parsed) => {
-            clearTimeout(timeout);
-            selectedDevice?.removeEventListener?.('gattserverdisconnected', onGattDrop);
-            resolve(parsed);
-          },
-          (hex, svc) => {
-            lastRawDebug = `${svc}: ${hex}`;
-            opts?.onProgress?.(`Сырой пакет (${svc}): ${hex}`);
-          },
-          opts?.onProgress,
-          discoveredServices
-        )
-          .then((unbind) => {
-            unbindBp = () => {
-              selectedDevice?.removeEventListener?.('gattserverdisconnected', onGattDrop);
-              unbind();
-            };
+        attachToServer(server)
+          .then(() => {
             opts?.onConnected?.({ deviceName, batteryPct, services: discoveredServices });
           })
           .catch((err) => {
+            if (settled) return;
+            settled = true;
             clearTimeout(timeout);
-            selectedDevice?.removeEventListener?.('gattserverdisconnected', onGattDrop);
+            cleanupListeners();
             reject(err);
           });
       }
@@ -2441,6 +2808,7 @@ export async function measureBloodPressureBle(opts?: {
       success: true,
       mode: 'web_bluetooth',
       deviceName,
+      webBleDeviceId: selectedDevice.id,
       sys: reading.sys,
       dia: reading.dia,
       map,

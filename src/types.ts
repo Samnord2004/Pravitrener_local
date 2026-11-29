@@ -318,6 +318,20 @@ export interface Exercise {
   studioId?: string;
 }
 
+export interface ExerciseTransferPackage {
+  format: 'etalon-pravilo-exercises';
+  version: 1;
+  exportedAt: string;
+  exportedByName: string;
+  exportedByRole: UserRole;
+  visibilitySummary?: {
+    total: number;
+    publicCount: number;
+    hiddenCount: number;
+  };
+  exercises: Exercise[];
+}
+
 export interface WorkoutProgram {
   id: string;
   title: string;
@@ -565,6 +579,7 @@ export interface NativeBluetoothDeviceInfo {
   id: string;
   name: string;
   address: string;
+  addressType?: 'public' | 'random' | 'unspecified';
   transport: 'gatt' | 'spp' | 'dual';
   paired: boolean;
   connected?: boolean;

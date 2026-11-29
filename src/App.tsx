@@ -54,6 +54,7 @@ import type {
   LegalAgreementDoc,
 } from './types';
 import {
+  hydrateBleDevicesFromCache,
   ingestHardwarePacket,
   syncHardwareDeviceRegistry,
 } from './utils/hardwareManager';
@@ -209,6 +210,7 @@ export default function App() {
   const [showStaffPushPrompt, setShowStaffPushPrompt] = useState(false);
   const currentUserRef = useRef<UserAccount | null>(null);
   const dataRef = useRef<AppStateData | null>(null);
+  const bleCacheHydratedRef = useRef(false);
   const [publicBookingMode, setPublicBookingMode] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('book') === '1';
@@ -275,6 +277,23 @@ export default function App() {
   }, [data?.equipment]);
 
   const loadAppState = useCallback(async (user: UserAccount) => {
+    const hydrateCacheOnce = (equipmentList: EquipmentDevice[]) => {
+      if (bleCacheHydratedRef.current || equipmentList.length === 0) return;
+      bleCacheHydratedRef.current = true;
+      void hydrateBleDevicesFromCache(equipmentList, (updatedDev) => {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                equipment: prev.equipment.map((x) =>
+                  x.id === updatedDev.id ? updatedDev : x
+                ),
+              }
+            : prev
+        );
+      });
+    };
+
     try {
       const state = await apiRequest<AppStateData>('/api/state');
       setData(state);
@@ -282,6 +301,7 @@ export default function App() {
         setActiveLegalBundle(state.legalDocuments, state.legalBundleVersion);
       }
       syncHardwareDeviceRegistry(state.equipment || []);
+      hydrateCacheOnce(state.equipment || []);
       saveCachedState({ user, state });
     } catch {
       const cached = loadCachedState<{ user: UserAccount; state: AppStateData }>();
@@ -294,6 +314,7 @@ export default function App() {
           );
         }
         syncHardwareDeviceRegistry(cached.data.state.equipment || []);
+        hydrateCacheOnce(cached.data.state.equipment || []);
       }
     }
   }, []);
