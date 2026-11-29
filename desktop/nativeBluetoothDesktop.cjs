@@ -215,7 +215,7 @@ try {
 `.trim();
 
 const WIN_WINRT_BLE_PS = `
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
 [Windows.Devices.Bluetooth.BluetoothAddressType, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
@@ -223,6 +223,7 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [Windows.Devices.Bluetooth.BluetoothCacheMode, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
 [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
 [Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Enumeration.DevicePairingResult, Windows.Devices.Enumeration, ContentType=WindowsRuntime] | Out-Null
 [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
 [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
 
@@ -279,39 +280,86 @@ try {
   if ($null -ne $gattSession) { $gattSession.MaintainConnection = $true }
 } catch {}
 
+# Order telemetry/medical services first; defer generic 0x1800/0x1801 so 0x2A05 Service Changed doesn't mask real subscription failure
+$allServices = @($svcResult.Services)
+$telemetryServices = @()
+$fallbackServices = @()
+foreach ($svc in $allServices) {
+  $su = $svc.Uuid.ToString().ToLower()
+  if ($su.StartsWith('00001800-') -or $su.StartsWith('00001801-')) {
+    $fallbackServices += $svc
+  } elseif ($su -match '^0000(1810|181b|181d|180d|fff0|ffe0|ae00|ae30)-' -or $su.StartsWith('cdeacd80-') -or $su.StartsWith('6e400001-')) {
+    $telemetryServices = @($svc) + $telemetryServices
+  } else {
+    $telemetryServices += $svc
+  }
+}
+
 $subscribed = @()
 $writeChar = $null
-foreach ($svc in $svcResult.Services) {
-  $chRes = Await-AsyncOp ($svc.GetCharacteristicsAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
-  foreach ($ch in $chRes.Characteristics) {
-    $props = [int]$ch.CharacteristicProperties
-    if ($null -eq $writeChar -and (($props -band 4) -ne 0 -or ($props -band 8) -ne 0)) {
-      $writeChar = $ch
+$pairingTried = $false
+
+$subscribeServiceList = {
+  param($svcList)
+  foreach ($svc in $svcList) {
+    $chRes = $null
+    try {
+      $chRes = Await-AsyncOp ($svc.GetCharacteristicsAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+    } catch {
+      continue
     }
-    if (($props -band 16) -ne 0 -or ($props -band 32) -ne 0) {
-      $cccd = if (($props -band 32) -ne 0 -and ($props -band 16) -eq 0) {
-        [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Indicate
-      } else {
-        [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Notify
+    if ($null -eq $chRes -or $null -eq $chRes.Characteristics) { continue }
+    foreach ($ch in $chRes.Characteristics) {
+      $props = [int]$ch.CharacteristicProperties
+      if ($null -eq $writeChar -and (($props -band 4) -ne 0 -or ($props -band 8) -ne 0)) {
+        $writeChar = $ch
       }
-      $null = Register-ObjectEvent -InputObject $ch -EventName 'ValueChanged' -Action {
-        $argsVal = $EventArgs.CharacteristicValue
-        $bytes = New-Object byte[] $argsVal.Length
-        $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($argsVal)
-        $reader.ReadBytes($bytes)
-        $b64 = [Convert]::ToBase64String($bytes)
-        $cu = $Event.Sender.Uuid.ToString()
-        [Console]::Out.WriteLine("DATA|" + $cu + "|" + $b64)
-        [Console]::Out.Flush()
-      }
-      try {
-        $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
-        if ($st -eq [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
-          $subscribed += $ch.Uuid.ToString()
+      if (($props -band 16) -ne 0 -or ($props -band 32) -ne 0) {
+        $cccd = if (($props -band 32) -ne 0 -and ($props -band 16) -eq 0) {
+          [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Indicate
+        } else {
+          [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Notify
         }
-      } catch {}
+        $evtJob = $null
+        try {
+          $evtJob = Register-ObjectEvent -InputObject $ch -EventName 'ValueChanged' -Action {
+            try {
+              $argsVal = $EventArgs.CharacteristicValue
+              $bytes = New-Object byte[] $argsVal.Length
+              $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($argsVal)
+              $reader.ReadBytes($bytes)
+              $b64 = [Convert]::ToBase64String($bytes)
+              $cu = $Event.Sender.Uuid.ToString()
+              [Console]::Out.WriteLine("DATA|" + $cu + "|" + $b64)
+              [Console]::Out.Flush()
+            } catch {}
+          }
+          $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
+          if ($st -ne [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success -and -not $script:pairingTried) {
+            $script:pairingTried = $true
+            try {
+              if ($dev.DeviceInformation.Pairing.CanPair -and -not $dev.DeviceInformation.Pairing.IsPaired) {
+                $null = Await-AsyncOp ($dev.DeviceInformation.Pairing.PairAsync()) ([Windows.Devices.Enumeration.DevicePairingResult])
+              }
+            } catch {}
+            $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
+          }
+          if ($st -eq [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
+            $subscribed += $ch.Uuid.ToString()
+          } elseif ($null -ne $evtJob) {
+            Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue
+          }
+        } catch {
+          if ($null -ne $evtJob) { Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue }
+        }
+      }
     }
   }
+}
+
+& $subscribeServiceList $telemetryServices
+if ($subscribed.Count -eq 0 -and $fallbackServices.Count -gt 0) {
+  & $subscribeServiceList $fallbackServices
 }
 
 if ($subscribed.Count -eq 0) {
@@ -322,11 +370,13 @@ if ($subscribed.Count -eq 0) {
 
 $script:isDisconnected = $false
 $null = Register-ObjectEvent -InputObject $dev -EventName 'ConnectionStatusChanged' -Action {
-  if ($Event.Sender.ConnectionStatus -eq [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Disconnected) {
-    $script:isDisconnected = $true
-    [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
-    [Console]::Out.Flush()
-  }
+  try {
+    if ($null -ne $Event.Sender -and $Event.Sender.ConnectionStatus -eq [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Disconnected) {
+      $script:isDisconnected = $true
+      [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
+      [Console]::Out.Flush()
+    }
+  } catch {}
 }
 
 [Console]::Out.WriteLine("READY|" + ($subscribed -join ','))

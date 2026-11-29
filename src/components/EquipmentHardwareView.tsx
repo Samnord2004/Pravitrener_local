@@ -43,12 +43,15 @@ import {
   connectRealHardwareDevice,
   disconnectRealHardwareDevice,
   forgetCachedBleDevice,
+  getHardwareConnectionStatus,
   hasActiveHardwareHandle,
   ingestHardwarePacket,
+  setHardwareConnectionStatus,
   tareEsp32Hardware,
   useHardwareTelemetry,
   waitForNextBpReading,
   type CachedChannelMetadata,
+  type HardwareConnectionStatusInfo,
 } from '../utils/hardwareManager';
 import {
   calculateMiScale2Metrics,
@@ -274,12 +277,26 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   ) => {
     if (bpBusy) return;
     setBpBusy(true);
+    const bpMeta = channelMetaFor('bp_b05');
+    const bpModeBefore = nativeSel ? 'native_bluetooth' : 'web_bluetooth';
+    const useArmedHandle =
+      !acceptAllDevices && !nativeSel && hasActiveHardwareHandle('bp_b05');
+
+    if (!useArmedHandle) {
+      setHardwareConnectionStatus('bp_b05', {
+        connectionState: 'connecting',
+        connectionError: undefined,
+        reconnectAttempt: 0,
+        source: bpModeBefore,
+        lastStatus: nativeSel
+          ? `Подключение (${nativeSel.deviceName})...`
+          : 'Поиск тонометра BLE...',
+      });
+    }
+
     try {
       const b05 = equipment.find((d) => d.type === 'bp_b05');
       let lastProgressPatchAt = 0;
-
-      const useArmedHandle =
-        !acceptAllDevices && !nativeSel && hasActiveHardwareHandle('bp_b05');
 
       const res = useArmedHandle
         ? await waitForNextBpReading({
@@ -299,6 +316,12 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
             onProgress: (progressMsg) => {
               setStatusKind('info');
               setStatusMessage(`Тонометр (Штатный BT): ${progressMsg}`);
+              const isRetry = /переподключ|повтор|попытк/i.test(progressMsg);
+              setHardwareConnectionStatus('bp_b05', {
+                connectionState: isRetry ? 'reconnecting' : 'connecting',
+                source: 'native_bluetooth',
+                lastStatus: progressMsg,
+              });
             },
           })
         : await measureBloodPressureBle({
@@ -309,6 +332,15 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
           const connText = `Подключён ${deviceName}${svcList} — запустите замер START/MEM`;
           setStatusKind('info');
           setStatusMessage(connText);
+          setHardwareConnectionStatus('bp_b05', {
+            connectionState: 'connected',
+            connectionError: undefined,
+            reconnectAttempt: 0,
+            streaming: true,
+            standby: false,
+            source: 'web_bluetooth',
+            lastStatus: connText,
+          });
           if (b05) {
             apiRequest<EquipmentDevice>(`/api/equipment/${b05.id}`, {
               method: 'PATCH',
@@ -343,6 +375,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         onProgress: (progressMsg) => {
           setStatusKind('info');
           setStatusMessage(`Тонометр: ${progressMsg}`);
+          const isRetry = /переподключ|повтор|попытк/i.test(progressMsg);
+          const isWaiting = /ожидани|готов/i.test(progressMsg);
+          setHardwareConnectionStatus('bp_b05', {
+            connectionState: isRetry ? 'reconnecting' : isWaiting ? 'standby' : 'connecting',
+            source: 'web_bluetooth',
+            lastStatus: progressMsg,
+          });
           const now = Date.now();
           if (b05 && now - lastProgressPatchAt > 900) {
             lastProgressPatchAt = now;
@@ -406,6 +445,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         });
         onDeviceUpdated(upB);
       } else if (b05 && !res.success && !res.cancelled && !hasActiveHardwareHandle('bp_b05')) {
+        setHardwareConnectionStatus('bp_b05', {
+          connectionState: 'error',
+          connectionError: res.message,
+          streaming: false,
+          standby: false,
+          lastStatus: res.message,
+        });
         const upB = await apiRequest<EquipmentDevice>(`/api/equipment/${b05.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -416,6 +462,14 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
           }),
         }).catch(() => null);
         if (upB) onDeviceUpdated(upB);
+      } else if (!res.success && res.cancelled && !hasActiveHardwareHandle('bp_b05')) {
+        setHardwareConnectionStatus('bp_b05', {
+          connectionState: bpMeta.ready ? 'ready' : 'disconnected',
+          connectionError: undefined,
+          reconnectAttempt: 0,
+          streaming: false,
+          standby: false,
+        });
       }
     } finally {
       setBpBusy(false);
@@ -616,6 +670,69 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     }
     return dev.lastReadingText;
   };
+
+  const renderConnectionIndicator = (statusInfo: HardwareConnectionStatusInfo) => {
+    const labelText =
+      statusInfo.state === 'reconnecting' && statusInfo.attempt && statusInfo.attempt > 1
+        ? `Попытка переподключения (${statusInfo.attempt})...`
+        : statusInfo.label;
+
+    switch (statusInfo.state) {
+      case 'connected':
+        return (
+          <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+            <span>{labelText}</span>
+          </span>
+        );
+      case 'standby':
+        return (
+          <span className="inline-flex items-center gap-2 text-xs font-semibold text-cyan-700 dark:text-cyan-400 whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-cyan-500 shrink-0" aria-hidden="true" />
+            <span>{labelText}</span>
+          </span>
+        );
+      case 'connecting':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300 whitespace-nowrap">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>{labelText}</span>
+          </span>
+        );
+      case 'reconnecting':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>{labelText}</span>
+          </span>
+        );
+      case 'error':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 whitespace-nowrap">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{labelText}</span>
+          </span>
+        );
+      case 'ready':
+        return (
+          <span className="text-xs font-medium text-sky-700 dark:text-sky-400 whitespace-nowrap">
+            {labelText}
+          </span>
+        );
+      case 'disconnected':
+      default:
+        return (
+          <span className="text-xs font-medium st-muted whitespace-nowrap">
+            {labelText}
+          </span>
+        );
+    }
+  };
+
+  const connectedOrStandbyCount = equipment.filter((dev) => {
+    const st = getHardwareConnectionStatus(dev, liveSensors).state;
+    return st === 'connected' || st === 'standby';
+  }).length;
 
   const fullBridgeUrl =
     typeof window !== 'undefined' && bridgeInfo
@@ -842,21 +959,154 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         </div>
       )}
 
+      {/* Real-time Equipment Connection Table */}
+      <div className="rounded-xl st-surface border st-border overflow-hidden">
+        <div className="px-4 py-3 border-b st-border flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="font-display text-sm font-semibold">
+              Таблица состояния оборудования
+            </h4>
+            <p className="text-[11px] st-muted">
+              Состояние канала связи и телеметрии в реальном времени
+            </p>
+          </div>
+          <div className="text-xs font-mono tabular-nums st-muted">
+            Активно: <span className="font-semibold text-emerald-700 dark:text-emerald-400">{connectedOrStandbyCount}</span> / {equipment.length}
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b st-border st-surface-muted text-[11px] st-muted">
+                <th className="py-2.5 px-4 font-semibold">Устройство</th>
+                <th className="py-2.5 px-3 font-semibold">Транспорт</th>
+                <th className="py-2.5 px-3 font-semibold">Состояние соединения</th>
+                <th className="py-2.5 px-3 font-semibold">Показания</th>
+                <th className="py-2.5 px-3 font-semibold">Заряд / Обновлено</th>
+                <th className="py-2.5 px-4 font-semibold text-right">Управление</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y st-border">
+              {equipment.map((dev) => {
+                const isBusy = busyDeviceId === dev.id;
+                const statusInfo = getHardwareConnectionStatus(dev, liveSensors);
+                const chMeta = channelMetaFor(dev.type);
+                const isReady = statusInfo.state === 'ready' || (!dev.connected && Boolean(chMeta.ready));
+                const canDisconnect =
+                  statusInfo.state === 'connected' ||
+                  statusInfo.state === 'standby' ||
+                  statusInfo.state === 'reconnecting' ||
+                  hasActiveHardwareHandle(dev.type);
+
+                return (
+                  <tr
+                    key={`row-${dev.id}`}
+                    className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40 transition-colors"
+                  >
+                    <td className="py-2.5 px-4 align-middle">
+                      <div className="flex items-center gap-2.5 min-w-[170px]">
+                        <span className="st-accent-text shrink-0">{iconFor(dev.type)}</span>
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{dev.name}</div>
+                          <div className="text-[11px] st-muted truncate">{dev.model}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 align-middle font-mono text-[11px] st-muted whitespace-nowrap">
+                      {statusInfo.transportLabel || dev.protocol}
+                    </td>
+                    <td className="py-2.5 px-3 align-middle max-w-[260px]">
+                      <div className="flex flex-col gap-0.5">
+                        {renderConnectionIndicator(statusInfo)}
+                        {statusInfo.detail && (
+                          <span
+                            title={statusInfo.detail}
+                            className={`text-[11px] truncate ${
+                              statusInfo.state === 'error'
+                                ? 'text-rose-600/90 dark:text-rose-400/90'
+                                : 'st-muted'
+                            }`}
+                          >
+                            {statusInfo.detail}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 align-middle font-mono tabular-nums text-[11px] max-w-[250px]">
+                      <div className="truncate" title={liveBadgeTextFor(dev)}>
+                        {liveBadgeTextFor(dev)}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 align-middle font-mono tabular-nums text-[11px] st-muted whitespace-nowrap">
+                      <span>{dev.batteryPct ? `${dev.batteryPct}%` : '—'}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span>{dev.lastSyncAt ? dev.lastSyncAt.slice(11, 19) : '—'}</span>
+                    </td>
+                    <td className="py-2.5 px-4 align-middle text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {canDisconnect ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDisconnect(dev)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-60"
+                          >
+                            <Unplug className="w-3 h-3" />
+                            <span>Отключить</span>
+                          </button>
+                        ) : isReady ? (
+                          <button
+                            type="button"
+                            disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                            onClick={() => handleConnectCached(dev)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg st-accent-bg text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3 h-3" />
+                            )}
+                            <span>{statusInfo.state === 'error' ? 'Повторить' : 'Подключить'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                            onClick={() =>
+                              caps.webBluetooth
+                                ? handleConnect(dev, 'web_bluetooth', false)
+                                : setNativePickerState({ device: dev })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border st-border st-surface-muted text-[11px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-60"
+                          >
+                            {isBusy || statusInfo.state === 'connecting' ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Bluetooth className="w-3 h-3 st-accent-text" />
+                            )}
+                            <span>{statusInfo.state === 'error' ? 'Повторить' : 'Подключить'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Devices Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {equipment.map((dev) => {
           const isBusy = busyDeviceId === dev.id;
-          const isStandby =
-            (dev.type === 'xiaomi_scale' && liveSensors.scale.standby && !liveSensors.scale.streaming) ||
-            (dev.type === 'bp_b05' && liveSensors.bp.standby && !liveSensors.bp.streaming);
+          const statusInfo = getHardwareConnectionStatus(dev, liveSensors);
+          const isStandby = statusInfo.state === 'standby';
           const isLive =
-            dev.connected ||
-            isStandby ||
-            (dev.type === 'esp32_limbs' && liveSensors.esp32.streaming) ||
-            (dev.type === 'myoblue_emg' && liveSensors.myoblue.streaming) ||
-            (dev.type === 'wahoo_tickr' && liveSensors.wahoo.streaming) ||
-            (dev.type === 'xiaomi_scale' && liveSensors.scale.streaming) ||
-            (dev.type === 'bp_b05' && liveSensors.bp.streaming);
+            statusInfo.state === 'connected' ||
+            statusInfo.state === 'standby' ||
+            statusInfo.state === 'reconnecting';
           const chMeta = channelMetaFor(dev.type);
           const isReady = !isLive && Boolean(chMeta.ready);
           const cachedName = chMeta.cachedDeviceName || dev.hardwareConfig?.lastDeviceName || dev.name;
@@ -877,33 +1127,14 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                       <div className="text-xs st-muted">{dev.model}</div>
                     </div>
                   </div>
-                  <span
-                    className={`text-xs font-medium whitespace-nowrap ${
-                      isLive
-                        ? isStandby
-                          ? 'text-cyan-600 dark:text-cyan-400'
-                          : 'text-emerald-600 dark:text-emerald-400'
-                        : isReady
-                        ? 'text-sky-600 dark:text-sky-400'
-                        : 'st-muted'
-                    }`}
-                  >
-                    {isLive
-                      ? isStandby
-                        ? `● Ожидание (${dev.connectionMode === 'native_bluetooth' ? 'Штатный BT' : 'BLE'})`
-                        : `● ${
-                            dev.connectionMode === 'native_bluetooth'
-                              ? 'Штатный BT'
-                              : dev.connectionMode === 'web_serial'
-                              ? 'USB'
-                              : dev.connectionMode === 'websocket_bridge'
-                              ? 'Wi-Fi / WS'
-                              : 'BLE'
-                          }`
-                      : isReady
-                      ? '● Готов к работе'
-                      : '○ Отключено'}
-                  </span>
+                  <div className="text-right shrink-0">
+                    {renderConnectionIndicator(statusInfo)}
+                    {statusInfo.transportLabel && (
+                      <div className="text-[10px] font-mono st-muted mt-0.5">
+                        {statusInfo.transportLabel}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="text-xs font-mono st-muted">{dev.protocol}</div>
@@ -912,13 +1143,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   <div className="flex items-center justify-between text-[11px] st-muted">
                     <span>Показание с реального датчика</span>
                     {dev.lastSyncAt && (
-                      <span className="font-mono">{dev.lastSyncAt.slice(11, 19)}</span>
+                      <span className="font-mono tabular-nums">{dev.lastSyncAt.slice(11, 19)}</span>
                     )}
                   </div>
                   <div className="font-mono text-xs sm:text-sm font-semibold mt-0.5 tabular-nums leading-relaxed">
                     {liveBadgeTextFor(dev)}
                   </div>
-                  {isReady && (
+                  {isReady && statusInfo.state !== 'error' && (
                     <div className="text-[11px] text-sky-700 dark:text-sky-300 mt-1">
                       Кэш IndexedDB: {cachedName} (
                       {chMeta.cachedTransport === 'native_bluetooth'
@@ -939,9 +1170,9 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                       )
                     </div>
                   )}
-                  {dev.lastError && !isLive && !isReady && (
-                    <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
-                      {dev.lastError}
+                  {(statusInfo.state === 'error' || (dev.lastError && !isLive && !isReady)) && (
+                    <div className="text-[11px] text-rose-700 dark:text-rose-400 mt-1">
+                      {statusInfo.detail || dev.lastError}
                     </div>
                   )}
                 </div>

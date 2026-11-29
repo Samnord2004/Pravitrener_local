@@ -174,6 +174,7 @@ export function formatHardwareError(err: unknown, contextLabel: string, type?: E
 
 export interface BlePairResult {
   success: boolean;
+  cancelled?: boolean;
   deviceName?: string;
   webBleDeviceId?: string;
   mode: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge';
@@ -334,11 +335,11 @@ async function connectGattWithRetry(device: BluetoothDeviceLike, maxAttempts = 3
     try {
       if (device.gatt?.connected && attempt > 1) {
         device.gatt.disconnect?.();
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 250));
       }
       const server = await device.gatt!.connect();
-      // Windows Chrome BLE stack needs settle time before primary GATT service enumeration
-      await new Promise((r) => setTimeout(r, attempt === 1 ? 400 : 850));
+      // Keep settle short so fast-sleeping BP cuffs don't close GATT before CCCD subscription
+      await new Promise((r) => setTimeout(r, attempt === 1 ? 120 : 400));
       return server;
     } catch (err) {
       lastErr = err;
@@ -348,7 +349,7 @@ async function connectGattWithRetry(device: BluetoothDeviceLike, maxAttempts = 3
         } catch {
           // ignore disconnect cleanup error between retries
         }
-        await new Promise((r) => setTimeout(r, 500 * attempt));
+        await new Promise((r) => setTimeout(r, 350 * attempt));
       }
     }
   }
@@ -588,6 +589,26 @@ function buildBpDeviceFilters(nameFilter?: string): { services?: (number | strin
   ];
 }
 
+function serviceUuidToShortHex(uuid: string | number): string {
+  if (typeof uuid === 'number') {
+    return `0x${uuid.toString(16).padStart(4, '0').toLowerCase()}`;
+  }
+  return formatUuidShort(uuid).toLowerCase();
+}
+
+function isTransientGattDisconnectError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('gatt server is disconnected') ||
+    msg.includes('not connected') ||
+    msg.includes('connection failed') ||
+    msg.includes('networkerror') ||
+    msg.includes('disconnected') ||
+    msg.includes('device went out of range') ||
+    msg.includes('gatt operation failed')
+  );
+}
+
 async function subscribeBloodPressureCharacteristics(
   server: GattServerLike,
   onReading: (reading: { sys: number; dia: number; map: number; pulse?: number }) => void,
@@ -597,64 +618,82 @@ async function subscribeBloodPressureCharacteristics(
 ): Promise<() => void> {
   const cleanups: (() => void)[] = [];
   const subscribedChannels: string[] = [];
+  const discoveredSet = new Set((discoveredServices || []).map((s) => s.toLowerCase()));
+  const shouldTryService = (svcUuid: string | number) =>
+    discoveredSet.size === 0 || discoveredSet.has(serviceUuidToShortHex(svcUuid));
 
   // 1. Standard Bluetooth SIG Blood Pressure Service (0x1810 -> 0x2A35 + optional 0x2A36)
-  try {
-    const svc = await server.getPrimaryService(0x1810);
-    // Reading 0x2A49 (Blood Pressure Feature) triggers Windows OS pairing prompt immediately if required
+  if (shouldTryService(0x1810)) {
     try {
-      const featureChar = await svc.getCharacteristic(0x2a49);
-      await featureChar.readValue?.();
-    } catch {
-      // 0x2A49 is optional
-    }
-
-    const bpChar = await svc.getCharacteristic(0x2a35);
-    const onNotify = (ev: { target: { value?: DataView } }) => {
-      const dv = ev.target?.value;
-      if (!dv || dv.byteLength < 7) return;
-      const parsed = parseBloodPressurePacket(dv);
-      if (isValidBpReading(parsed)) {
-        onReading(parsed);
-      } else {
-        onRawPacket?.(formatDataViewHex(dv), '0x1810/0x2A35');
-      }
-    };
-    bpChar.addEventListener('characteristicvaluechanged', onNotify);
-    await startNotificationsWithRetry(bpChar, 3);
-    subscribedChannels.push('0x1810/0x2A35');
-    cleanups.push(() => {
-      bpChar.removeEventListener('characteristicvaluechanged', onNotify);
-      bpChar.stopNotifications?.().catch(() => undefined);
-    });
-
-    // Optional 0x2A36 Intermediate Cuff Pressure live progress
-    try {
-      const icpChar = await svc.getCharacteristic(0x2a36);
-      const onIcpNotify = (ev: { target: { value?: DataView } }) => {
+      const svc = await server.getPrimaryService(0x1810);
+      const bpChar = await svc.getCharacteristic(0x2a35);
+      const onNotify = (ev: { target: { value?: DataView } }) => {
         const dv = ev.target?.value;
-        if (!dv) return;
-        const mmHg = parseIntermediateCuffPressure(dv);
-        if (mmHg !== null) {
-          onProgress?.(`Манжета: ${mmHg} мм рт. ст.`);
+        if (!dv || dv.byteLength < 7) return;
+        const parsed = parseBloodPressurePacket(dv);
+        if (isValidBpReading(parsed)) {
+          onReading(parsed);
+        } else {
+          onRawPacket?.(formatDataViewHex(dv), '0x1810/0x2A35');
         }
       };
-      icpChar.addEventListener('characteristicvaluechanged', onIcpNotify);
-      await startNotificationsWithRetry(icpChar, 2);
-      subscribedChannels.push('0x1810/0x2A36');
+      bpChar.addEventListener('characteristicvaluechanged', onNotify);
+
+      try {
+        // Subscribe to 0x2A35 immediately before optional reads so fast-sleeping cuffs don't time out
+        await startNotificationsWithRetry(bpChar, 3);
+      } catch (subErr) {
+        // If Windows OS requires pairing/authentication first, reading 0x2A49 triggers OS pairing prompt
+        const errText = (subErr instanceof Error ? subErr.message : String(subErr)).toLowerCase();
+        if (errText.includes('security') || errText.includes('auth') || errText.includes('insufficient')) {
+          try {
+            const featureChar = await svc.getCharacteristic(0x2a49);
+            await featureChar.readValue?.();
+            await startNotificationsWithRetry(bpChar, 2);
+          } catch {
+            bpChar.removeEventListener('characteristicvaluechanged', onNotify);
+            throw subErr;
+          }
+        } else {
+          bpChar.removeEventListener('characteristicvaluechanged', onNotify);
+          throw subErr;
+        }
+      }
+
+      subscribedChannels.push('0x1810/0x2A35');
       cleanups.push(() => {
-        icpChar.removeEventListener('characteristicvaluechanged', onIcpNotify);
-        icpChar.stopNotifications?.().catch(() => undefined);
+        bpChar.removeEventListener('characteristicvaluechanged', onNotify);
+        bpChar.stopNotifications?.().catch(() => undefined);
       });
+
+      // Optional 0x2A36 Intermediate Cuff Pressure live progress
+      try {
+        const icpChar = await svc.getCharacteristic(0x2a36);
+        const onIcpNotify = (ev: { target: { value?: DataView } }) => {
+          const dv = ev.target?.value;
+          if (!dv) return;
+          const mmHg = parseIntermediateCuffPressure(dv);
+          if (mmHg !== null) {
+            onProgress?.(`Манжета: ${mmHg} мм рт. ст.`);
+          }
+        };
+        icpChar.addEventListener('characteristicvaluechanged', onIcpNotify);
+        await startNotificationsWithRetry(icpChar, 2);
+        subscribedChannels.push('0x1810/0x2A36');
+        cleanups.push(() => {
+          icpChar.removeEventListener('characteristicvaluechanged', onIcpNotify);
+          icpChar.stopNotifications?.().catch(() => undefined);
+        });
+      } catch {
+        // 0x2A36 intermediate pressure is optional
+      }
     } catch {
-      // 0x2A36 intermediate pressure is optional
+      // 0x1810 missing or temporarily disconnected; continue to OEM/UART services if present
     }
-  } catch {
-    // 0x1810 missing or locked; continue to OEM/UART services below
   }
 
-  // 2. Concurrent OEM/UART Blood Pressure services (subscribe even when 0x1810 exists,
-  // because dual-profile devices like BleModuleB/YK-IBPA1 may transmit on FFF0/AE00/FFE0)
+  // 2. Concurrent OEM/UART Blood Pressure services (only probe services actually discovered when known,
+  // avoiding 16 slow failed GATT calls that cause tonometers to sleep mid-setup)
   const oemCandidates: [string | number, (string | number)[], string][] = [
     [BP_CUSTOM_SERVICE, [BP_CUSTOM_NOTIFY], 'CDEACD80'],
     [0xfff0, [0xfff1, 0xfff4, 0xfff3, 0xfff2], '0xFFF0'],
@@ -674,73 +713,95 @@ async function subscribeBloodPressureCharacteristics(
     [TELINK_SPP_SERVICE, [TELINK_SPP_NOTIFY], 'TelinkSPP'],
   ];
 
-  for (const [svcUuid, charUuids, svcLabel] of oemCandidates) {
-    try {
-      const svc = await server.getPrimaryService(svcUuid);
-      const boundChars: GattCharacteristicLike[] = [];
+  const probeOemList = async (candidates: [string | number, (string | number)[], string][]) => {
+    for (const [svcUuid, charUuids, svcLabel] of candidates) {
+      if (server.connected === false) break;
+      try {
+        const svc = await server.getPrimaryService(svcUuid);
+        const boundChars: GattCharacteristicLike[] = [];
 
-      // Discover all notify/indicate characteristics if supported by browser/OS stack
-      if (svc.getCharacteristics) {
-        try {
-          const allChars = await svc.getCharacteristics();
-          for (const ch of allChars) {
-            if (!ch.properties || ch.properties.notify || ch.properties.indicate) {
-              boundChars.push(ch);
-            }
-          }
-        } catch {
-          // fallback to known characteristic UUIDs below
-        }
-      }
-
-      if (boundChars.length === 0) {
-        for (const charUuid of charUuids) {
+        if (svc.getCharacteristics) {
           try {
-            const ch = await svc.getCharacteristic(charUuid);
-            boundChars.push(ch);
+            const allChars = await svc.getCharacteristics();
+            for (const ch of allChars) {
+              if (!ch.properties || ch.properties.notify || ch.properties.indicate) {
+                boundChars.push(ch);
+              }
+            }
           } catch {
-            // try next characteristic inside service
+            // fallback to known characteristic UUIDs below
           }
         }
-      }
 
-      for (const ch of boundChars) {
-        try {
-          const onNotify = (ev: { target: { value?: DataView } }) => {
-            const dv = ev.target?.value;
-            if (!dv) return;
-            const parsed =
-              dv.byteLength >= 7 && (dv.getUint8(0) & 0xf8) === 0
-                ? (() => {
-                    const sig = parseBloodPressurePacket(dv);
-                    return isValidBpReading(sig) ? sig : parseOemBloodPressurePacket(dv);
-                  })()
-                : parseOemBloodPressurePacket(dv);
-            if (parsed) {
-              onReading(parsed);
-            } else {
-              onRawPacket?.(formatDataViewHex(dv), `${svcLabel}/${ch.uuid || '?'}`);
+        if (boundChars.length === 0) {
+          for (const charUuid of charUuids) {
+            try {
+              const ch = await svc.getCharacteristic(charUuid);
+              boundChars.push(ch);
+            } catch {
+              // try next characteristic inside service
             }
-          };
-          ch.addEventListener('characteristicvaluechanged', onNotify);
-          await startNotificationsWithRetry(ch, 2);
-          subscribedChannels.push(`${svcLabel}/${formatUuidShort(ch.uuid)}`);
-          cleanups.push(() => {
-            ch.removeEventListener('characteristicvaluechanged', onNotify);
-            ch.stopNotifications?.().catch(() => undefined);
-          });
-        } catch {
-          // ignore non-notifiable characteristic
+          }
         }
+
+        for (const ch of boundChars) {
+          try {
+            const onNotify = (ev: { target: { value?: DataView } }) => {
+              const dv = ev.target?.value;
+              if (!dv) return;
+              const parsed =
+                dv.byteLength >= 7 && (dv.getUint8(0) & 0xf8) === 0
+                  ? (() => {
+                      const sig = parseBloodPressurePacket(dv);
+                      return isValidBpReading(sig) ? sig : parseOemBloodPressurePacket(dv);
+                    })()
+                  : parseOemBloodPressurePacket(dv);
+              if (parsed) {
+                onReading(parsed);
+              } else {
+                onRawPacket?.(formatDataViewHex(dv), `${svcLabel}/${ch.uuid || '?'}`);
+              }
+            };
+            ch.addEventListener('characteristicvaluechanged', onNotify);
+            await startNotificationsWithRetry(ch, 2);
+            subscribedChannels.push(`${svcLabel}/${formatUuidShort(ch.uuid)}`);
+            cleanups.push(() => {
+              ch.removeEventListener('characteristicvaluechanged', onNotify);
+              ch.stopNotifications?.().catch(() => undefined);
+            });
+          } catch {
+            // ignore non-subscribable characteristic
+          }
+        }
+      } catch {
+        // try next service
       }
-    } catch {
-      // try next service
     }
+  };
+
+  const matchingOem =
+    discoveredSet.size > 0
+      ? oemCandidates.filter(([svcUuid]) => discoveredSet.has(serviceUuidToShortHex(svcUuid)))
+      : oemCandidates;
+
+  if (matchingOem.length > 0) {
+    await probeOemList(matchingOem);
+  }
+  // Only scan remaining OEM candidates if nothing matched yet and GATT is still connected
+  if (cleanups.length === 0 && discoveredSet.size > 0 && server.connected !== false) {
+    const remainingOem = oemCandidates.filter(
+      ([svcUuid]) => !discoveredSet.has(serviceUuidToShortHex(svcUuid))
+    );
+    await probeOemList(remainingOem);
   }
 
   if (cleanups.length > 0) {
     onProgress?.(`Подписка BLE активна (${subscribedChannels.join(', ')})`);
     return () => cleanups.forEach((fn) => fn());
+  }
+
+  if (server.connected === false) {
+    throw new Error('GATT server is disconnected during blood pressure setup');
   }
 
   if (discoveredServices && discoveredServices.length === 0) {
@@ -899,6 +960,7 @@ export async function connectRealBleDeviceStream(params: {
   onPacket: (packet: LiveHardwarePacket) => void;
   onProgress?: (msg: string) => void;
   onStandby?: (msg: string) => void;
+  onReconnecting?: (attempt: number, msg: string) => void;
   onReconnected?: (msg: string) => void;
   onDisconnect: (reason?: string) => void;
 }): Promise<{ result: BlePairResult; handle?: ActiveHardwareHandle }> {
@@ -1032,8 +1094,8 @@ export async function connectRealBleDeviceStream(params: {
     }
 
     let server = await connectGattWithRetry(device, 3);
-    const discoveredServices = await inspectDiscoveredServices(server);
-    const batteryPct = await tryReadBatteryLevel(server);
+    const discoveredServices = await inspectDiscoveredServices(server, 2);
+    let batteryPct: number | undefined;
     const deviceName = device.name || 'BLE-устройство';
     const isEpisodicBle = params.type === 'bp_b05' || params.type === 'xiaomi_scale';
 
@@ -1423,15 +1485,31 @@ export async function connectRealBleDeviceStream(params: {
       }
     };
 
+    let reconnectAttempt = 0;
+
     const tryReconnectOnce = async (): Promise<boolean> => {
       if (manualDisconnect || reconnecting || !device.gatt) return false;
       reconnecting = true;
+      reconnectAttempt += 1;
+      params.onReconnecting?.(
+        reconnectAttempt,
+        `Попытка переподключения (${deviceName}) #${reconnectAttempt}...`
+      );
       try {
-        if (device.gatt.connected) return true;
-        server = await device.gatt.connect();
-        await new Promise((r) => setTimeout(r, 350));
-        const svcs = await inspectDiscoveredServices(server, 2);
-        await bindChannelsForServer(server, svcs.length > 0 ? svcs : discoveredServices);
+        if (device.gatt.connected && subscriptionCleanups.length > 0) {
+          reconnectAttempt = 0;
+          return true;
+        }
+        if (!device.gatt.connected) {
+          server = await device.gatt.connect();
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const svcs =
+          discoveredServices.length > 0
+            ? discoveredServices
+            : await inspectDiscoveredServices(server, 1);
+        await bindChannelsForServer(server, svcs);
+        reconnectAttempt = 0;
         params.onReconnected?.(
           params.type === 'bp_b05'
             ? `Тонометр (${deviceName}) активен — приём данных замера`
@@ -1439,6 +1517,13 @@ export async function connectRealBleDeviceStream(params: {
         );
         return true;
       } catch {
+        if (!manualDisconnect && isEpisodicBle) {
+          params.onStandby?.(
+            params.type === 'bp_b05'
+              ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
+          );
+        }
         return false;
       } finally {
         reconnecting = false;
@@ -1451,15 +1536,15 @@ export async function connectRealBleDeviceStream(params: {
       reconnectTimer = setTimeout(async () => {
         if (manualDisconnect) return;
         const ok = await tryReconnectOnce();
-        if (!ok && !manualDisconnect && !device.gatt?.connected) {
+        if (!ok && !manualDisconnect && !(device.gatt?.connected && subscriptionCleanups.length > 0)) {
           scheduleStandbyReconnect();
         }
-      }, 2400);
+      }, 2200);
     };
 
     if (isEpisodicBle && typeof device.watchAdvertisements === 'function') {
       const onWakeAdv = () => {
-        if (!manualDisconnect && !device.gatt?.connected && !reconnecting) {
+        if (!manualDisconnect && !(device.gatt?.connected && subscriptionCleanups.length > 0) && !reconnecting) {
           void tryReconnectOnce();
         }
       };
@@ -1489,9 +1574,33 @@ export async function connectRealBleDeviceStream(params: {
       device.removeEventListener?.('gattserverdisconnected', onGattDisconnected);
     });
 
-    await bindChannelsForServer(server, discoveredServices);
+    let startedInStandby = false;
+    try {
+      await bindChannelsForServer(server, discoveredServices);
+    } catch (bindErr) {
+      if (isEpisodicBle && isTransientGattDisconnectError(bindErr)) {
+        // BP cuff / smart scale often sleeps within 1-3s right after initial handshake; keep armed in standby
+        startedInStandby = true;
+      } else {
+        permanentCleanups.forEach((fn) => fn());
+        throw bindErr;
+      }
+    }
+
     setupComplete = true;
+    if (!startedInStandby && server.connected !== false) {
+      batteryPct = await tryReadBatteryLevel(server);
+    }
     const svcSuffix = discoveredServices.length > 0 ? ` [${discoveredServices.join(', ')}]` : '';
+
+    if (startedInStandby) {
+      const standbyText =
+        params.type === 'bp_b05'
+          ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+          : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`;
+      params.onStandby?.(standbyText);
+      scheduleStandbyReconnect();
+    }
 
     return {
       result: {
@@ -1501,7 +1610,9 @@ export async function connectRealBleDeviceStream(params: {
         mode: 'web_bluetooth',
         batteryPct,
         discoveredServices,
-        message: `Подключено по Web Bluetooth: ${deviceName}${batteryPct !== undefined ? ` (заряд ${batteryPct}%)` : ''}${svcSuffix}. Ожидание данных с датчика...`,
+        message: startedInStandby
+          ? `Подключено (${deviceName})${svcSuffix} — переведён в режим ожидания замера (нажмите START / MEM).`
+          : `Подключено по Web Bluetooth: ${deviceName}${batteryPct !== undefined ? ` (заряд ${batteryPct}%)` : ''}${svcSuffix}. Ожидание данных с датчика...`,
       },
       handle: {
         disconnect: async () => {
@@ -1526,11 +1637,13 @@ export async function connectRealBleDeviceStream(params: {
       },
     };
   } catch (err) {
+    const msg = formatHardwareError(err, 'BLE', params.type);
     return {
       result: {
         success: false,
+        cancelled: msg.includes('отменён'),
         mode: 'web_bluetooth',
-        message: formatHardwareError(err, 'BLE', params.type),
+        message: msg,
       },
     };
   }
@@ -2113,6 +2226,7 @@ export async function connectNativeBluetoothStream(params: {
   onPacket: (packet: LiveHardwarePacket) => void;
   onProgress?: (msg: string) => void;
   onStandby?: (msg: string) => void;
+  onReconnecting?: (attempt: number, msg: string) => void;
   onReconnected?: (msg: string) => void;
   onDisconnect: (reason?: string) => void;
 }): Promise<{ result: BlePairResult; handle?: ActiveHardwareHandle }> {
@@ -2140,10 +2254,16 @@ export async function connectNativeBluetoothStream(params: {
       let manualDisconnect = false;
       let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
       let reconnectInFlight = false;
+      let reconnectAttempt = 0;
 
       const tryAndroidReconnect = async (): Promise<boolean> => {
         if (manualDisconnect || reconnectInFlight) return false;
         reconnectInFlight = true;
+        reconnectAttempt += 1;
+        params.onReconnecting?.(
+          reconnectAttempt,
+          `Попытка переподключения (${displayName}) #${reconnectAttempt}...`
+        );
         try {
           bridge.connect(targetAddress, params.type, protocol);
           return true;
@@ -2285,10 +2405,16 @@ export async function connectNativeBluetoothStream(params: {
     let manualDisconnect = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnecting = false;
+    let reconnectAttempt = 0;
 
     const tryDesktopReconnect = async (): Promise<boolean> => {
       if (manualDisconnect || reconnecting) return false;
       reconnecting = true;
+      reconnectAttempt += 1;
+      params.onReconnecting?.(
+        reconnectAttempt,
+        `Попытка переподключения (${displayName}) #${reconnectAttempt}...`
+      );
       try {
         const next = await deskBt.connect({
           type: params.type,
@@ -2301,6 +2427,7 @@ export async function connectNativeBluetoothStream(params: {
           baudRate: params.baudRate,
         });
         if (next.success) {
+          reconnectAttempt = 0;
           params.onReconnected?.(
             params.type === 'bp_b05'
               ? `Тонометр (${next.deviceName || displayName}) активен — приём данных замера`
@@ -2308,8 +2435,22 @@ export async function connectNativeBluetoothStream(params: {
           );
           return true;
         }
+        if (!manualDisconnect && isEpisodicBle) {
+          params.onStandby?.(
+            params.type === 'bp_b05'
+              ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              : `Весы (${displayName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
+          );
+        }
         return false;
       } catch {
+        if (!manualDisconnect && isEpisodicBle) {
+          params.onStandby?.(
+            params.type === 'bp_b05'
+              ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              : `Весы (${displayName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
+          );
+        }
         return false;
       } finally {
         reconnecting = false;
@@ -2376,9 +2517,11 @@ export async function connectNativeBluetoothStream(params: {
         return connectRealBleDeviceStream({
           type: params.type,
           acceptAllDevices: true,
+          preferredDeviceName: params.deviceName,
           onPacket: params.onPacket,
           onProgress: params.onProgress,
           onStandby: params.onStandby,
+          onReconnecting: params.onReconnecting,
           onReconnected: params.onReconnected,
           onDisconnect: params.onDisconnect,
         });
@@ -2455,9 +2598,11 @@ export async function connectNativeBluetoothStream(params: {
         return connectRealBleDeviceStream({
           type: params.type,
           acceptAllDevices: true,
+          preferredDeviceName: params.deviceName,
           onPacket: params.onPacket,
           onProgress: params.onProgress,
           onStandby: params.onStandby,
+          onReconnecting: params.onReconnecting,
           onReconnected: params.onReconnected,
           onDisconnect: params.onDisconnect,
         });
@@ -2498,6 +2643,7 @@ export async function connectNativeBluetoothStream(params: {
           }).catch(() => undefined);
         },
         reconnect: async () => {
+          params.onReconnecting?.(1, `Попытка переподключения (${displayName})...`);
           try {
             const next = await apiRequest<{ success: boolean }>('/api/hardware/native-bluetooth/connect', {
               method: 'POST',
@@ -2512,6 +2658,13 @@ export async function connectNativeBluetoothStream(params: {
                 baudRate: params.baudRate,
               }),
             });
+            if (next.success) {
+              params.onReconnected?.(
+                params.type === 'bp_b05'
+                  ? `Тонометр (${displayName}) активен — приём данных замера`
+                  : `Подключено (${displayName})`
+              );
+            }
             return Boolean(next.success);
           } catch {
             return false;
@@ -2578,6 +2731,12 @@ export async function measureBloodPressureNative(opts: {
             }
           },
           onProgress: opts.onProgress,
+          onStandby: (msg) => {
+            opts.onProgress?.(msg);
+          },
+          onReconnected: (msg) => {
+            opts.onProgress?.(msg);
+          },
           onDisconnect: (reason) => {
             clearTimeout(timeout);
             reject(new Error(reason || 'Штатный Bluetooth отключён во время замера.'));
@@ -2684,8 +2843,8 @@ export async function measureBloodPressureBle(opts?: {
     }
 
     const server = await connectGattWithRetry(selectedDevice, 3);
-    const discoveredServices = await inspectDiscoveredServices(server);
-    const batteryPct = await tryReadBatteryLevel(server);
+    const discoveredServices = await inspectDiscoveredServices(server, 2);
+    let batteryPct: number | undefined;
     const deviceName = selectedDevice.name || 'Тонометр BLE';
     let lastRawDebug = '';
 
@@ -2693,7 +2852,15 @@ export async function measureBloodPressureBle(opts?: {
       (resolve, reject) => {
         let settled = false;
         let retryTimer: ReturnType<typeof setTimeout> | null = null;
-        let dropRetries = 0;
+        let reconnecting = false;
+        let dropCount = 0;
+        let currentUnbind: (() => void) | null = null;
+
+        const onWakeAdv = () => {
+          if (!settled && !reconnecting && !selectedDevice?.gatt?.connected) {
+            void attemptMeasurementReconnect();
+          }
+        };
 
         const cleanupListeners = () => {
           if (retryTimer) {
@@ -2701,6 +2868,13 @@ export async function measureBloodPressureBle(opts?: {
             retryTimer = null;
           }
           selectedDevice?.removeEventListener?.('gattserverdisconnected', onGattDrop);
+          selectedDevice?.removeEventListener?.('advertisementreceived', onWakeAdv);
+          try {
+            currentUnbind?.();
+          } catch {
+            // ignore
+          }
+          currentUnbind = null;
         };
 
         const timeout = setTimeout(() => {
@@ -2717,7 +2891,10 @@ export async function measureBloodPressureBle(opts?: {
         }, 60000);
 
         const attachToServer = async (srv: GattServerLike) => {
-          const svcs = await inspectDiscoveredServices(srv, 2);
+          const svcs =
+            discoveredServices.length > 0
+              ? discoveredServices
+              : await inspectDiscoveredServices(srv, 1);
           const unbind = await subscribeBloodPressureCharacteristics(
             srv,
             (parsed) => {
@@ -2732,65 +2909,75 @@ export async function measureBloodPressureBle(opts?: {
               opts?.onProgress?.(`Сырой пакет (${svc}): ${hex}`);
             },
             opts?.onProgress,
-            svcs.length > 0 ? svcs : discoveredServices
+            svcs
           );
+          try {
+            currentUnbind?.();
+          } catch {
+            // ignore
+          }
+          currentUnbind = unbind;
           unbindBp = () => {
             cleanupListeners();
-            unbind();
           };
+        };
+
+        const scheduleMeasurementReconnect = () => {
+          if (settled) return;
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            void attemptMeasurementReconnect();
+          }, 1400);
+        };
+
+        const attemptMeasurementReconnect = async () => {
+          if (settled || reconnecting || !selectedDevice?.gatt) return;
+          reconnecting = true;
+          try {
+            const nextSrv = selectedDevice.gatt.connected
+              ? await selectedDevice.gatt.connect()
+              : await connectGattWithRetry(selectedDevice, 1);
+            if (!settled) {
+              await attachToServer(nextSrv);
+              opts?.onProgress?.(`Тонометр (${deviceName}) снова активен — ожидание результата...`);
+            }
+          } catch {
+            if (!settled) {
+              scheduleMeasurementReconnect();
+            }
+          } finally {
+            reconnecting = false;
+          }
         };
 
         const onGattDrop = () => {
           if (settled) return;
-          if (dropRetries < 4) {
-            dropRetries += 1;
-            opts?.onProgress?.(
-              `Тонометр (${deviceName}) перешёл в ожидание (${dropRetries}/4) — переподключение, нажмите START или MEM...`
-            );
-            retryTimer = setTimeout(async () => {
-              if (settled || !selectedDevice) return;
-              try {
-                const nextSrv = await connectGattWithRetry(selectedDevice, 1);
-                if (!settled) {
-                  await attachToServer(nextSrv);
-                  opts?.onProgress?.(`Тонометр (${deviceName}) снова активен — ожидание результата...`);
-                }
-              } catch {
-                if (!settled && dropRetries >= 4) {
-                  settled = true;
-                  clearTimeout(timeout);
-                  cleanupListeners();
-                  reject(
-                    new Error(
-                      lastRawDebug
-                        ? `Тонометр (${deviceName}) завершил связь до финального пакета. Полученные байты: [${lastRawDebug}].`
-                        : 'GATT server is disconnected during measurement'
-                    )
-                  );
-                }
-              }
-            }, 1200);
-            return;
-          }
-          settled = true;
-          clearTimeout(timeout);
-          cleanupListeners();
-          reject(
-            new Error(
-              lastRawDebug
-                ? `Тонометр (${deviceName}) завершил связь до финального пакета. Полученные байты: [${lastRawDebug}].`
-                : 'GATT server is disconnected during measurement'
-            )
+          dropCount += 1;
+          opts?.onProgress?.(
+            `Тонометр (${deviceName}) в режиме ожидания (${dropCount}) — автопереподключение, нажмите START или MEM...`
           );
+          scheduleMeasurementReconnect();
         };
+
         selectedDevice?.addEventListener?.('gattserverdisconnected', onGattDrop);
+        if (typeof selectedDevice?.watchAdvertisements === 'function') {
+          selectedDevice.addEventListener?.('advertisementreceived', onWakeAdv);
+          selectedDevice.watchAdvertisements().catch(() => undefined);
+        }
 
         attachToServer(server)
-          .then(() => {
+          .then(async () => {
+            if (!settled && server.connected !== false) {
+              batteryPct = await tryReadBatteryLevel(server);
+            }
             opts?.onConnected?.({ deviceName, batteryPct, services: discoveredServices });
           })
           .catch((err) => {
             if (settled) return;
+            if (isTransientGattDisconnectError(err)) {
+              onGattDrop();
+              return;
+            }
             settled = true;
             clearTimeout(timeout);
             cleanupListeners();

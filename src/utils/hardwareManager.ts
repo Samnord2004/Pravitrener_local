@@ -26,8 +26,21 @@ import {
   type BlePairResult,
 } from './bluetooth';
 
+export type HardwareConnectionState =
+  | 'connected'
+  | 'connecting'
+  | 'reconnecting'
+  | 'standby'
+  | 'ready'
+  | 'error'
+  | 'disconnected';
+
 export interface CachedChannelMetadata {
   ready?: boolean;
+  connectionState?: HardwareConnectionState;
+  connectionError?: string;
+  reconnectAttempt?: number;
+  lastStatus?: string;
   cachedDeviceName?: string;
   cachedTransport?: Exclude<HardwareTransportMode, 'disconnected'>;
   cachedAddress?: string;
@@ -76,7 +89,6 @@ export interface LiveSensorsSnapshot {
     rawWeightKg: number | null;
     rawImpedanceOhm: number | null;
     stabilized: boolean;
-    lastStatus?: string;
     lastPacketAt?: string;
     source?: string;
   };
@@ -87,18 +99,17 @@ export interface LiveSensorsSnapshot {
     dia: number | null;
     map: number | null;
     pulse: number | null;
-    lastStatus?: string;
     lastPacketAt?: string;
     source?: string;
   };
 }
 
 const initialSnapshot = (): LiveSensorsSnapshot => ({
-  esp32: { streaming: false, ready: false, rawLh: 0, rawRh: 0, rawLf: 0, rawRf: 0, lh: 0, rh: 0, lf: 0, rf: 0, totalKg: 0 },
-  myoblue: { streaming: false, ready: false, rawCh1Mv: 0, rawCh2Mv: 0, ch1Mv: 0, ch2Mv: 0 },
-  wahoo: { streaming: false, ready: false, heartRateBpm: 0 },
-  scale: { streaming: false, standby: false, ready: false, rawWeightKg: null, rawImpedanceOhm: null, stabilized: false },
-  bp: { streaming: false, standby: false, ready: false, sys: null, dia: null, map: null, pulse: null },
+  esp32: { streaming: false, ready: false, connectionState: 'disconnected', rawLh: 0, rawRh: 0, rawLf: 0, rawRf: 0, lh: 0, rh: 0, lf: 0, rf: 0, totalKg: 0 },
+  myoblue: { streaming: false, ready: false, connectionState: 'disconnected', rawCh1Mv: 0, rawCh2Mv: 0, ch1Mv: 0, ch2Mv: 0 },
+  wahoo: { streaming: false, ready: false, connectionState: 'disconnected', heartRateBpm: 0 },
+  scale: { streaming: false, standby: false, ready: false, connectionState: 'disconnected', rawWeightKg: null, rawImpedanceOhm: null, stabilized: false },
+  bp: { streaming: false, standby: false, ready: false, connectionState: 'disconnected', sys: null, dia: null, map: null, pulse: null },
 });
 
 let snapshot: LiveSensorsSnapshot = initialSnapshot();
@@ -159,9 +170,41 @@ function setChannelCacheMetadata(type: EquipmentType, patch: CachedChannelMetada
   }
 }
 
+export function setHardwareConnectionStatus(
+  type: EquipmentType,
+  patch: {
+    connectionState: HardwareConnectionState;
+    connectionError?: string;
+    reconnectAttempt?: number;
+    lastStatus?: string;
+    source?: string;
+    streaming?: boolean;
+    standby?: boolean;
+  }
+) {
+  if (type === 'esp32_limbs') {
+    snapshot.esp32 = { ...snapshot.esp32, ...patch };
+  } else if (type === 'myoblue_emg') {
+    snapshot.myoblue = { ...snapshot.myoblue, ...patch };
+  } else if (type === 'wahoo_tickr') {
+    snapshot.wahoo = { ...snapshot.wahoo, ...patch };
+  } else if (type === 'xiaomi_scale') {
+    snapshot.scale = { ...snapshot.scale, ...patch };
+  } else if (type === 'bp_b05') {
+    snapshot.bp = { ...snapshot.bp, ...patch };
+  }
+  notifyListeners();
+}
+
 function applyCacheEntryToSnapshot(entry: CachedBleDeviceState) {
+  const ch = getSnapshotChannel(entry.type);
+  const keepState =
+    ch.connectionState &&
+    ch.connectionState !== 'disconnected' &&
+    ch.connectionState !== 'ready';
   setChannelCacheMetadata(entry.type, {
     ready: entry.readyOnStartup,
+    ...(!keepState ? { connectionState: entry.readyOnStartup ? 'ready' : 'disconnected' } : {}),
     cachedDeviceName: entry.deviceName,
     cachedTransport: entry.transport,
     cachedAddress: entry.nativeAddress,
@@ -272,6 +315,9 @@ export function ingestHardwarePacket(
       ...snapshot.esp32,
       streaming: true,
       ready: false,
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
       rawLh: raw.lh,
       rawRh: raw.rh,
       rawLf: raw.lf,
@@ -289,6 +335,9 @@ export function ingestHardwarePacket(
       ...snapshot.myoblue,
       streaming: true,
       ready: false,
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
       rawCh1Mv: r1,
       rawCh2Mv: r2,
       ...cal,
@@ -302,6 +351,9 @@ export function ingestHardwarePacket(
       ...snapshot.wahoo,
       streaming: true,
       ready: false,
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
       heartRateBpm: hr,
       sensorContact: packet.sensorContact,
       lastPacketAt: nowStr,
@@ -324,6 +376,9 @@ export function ingestHardwarePacket(
       streaming: true,
       standby: false,
       ready: false,
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
       rawWeightKg: w,
       rawImpedanceOhm: imp ?? null,
       stabilized: Boolean(packet.stabilized),
@@ -345,6 +400,9 @@ export function ingestHardwarePacket(
       streaming: true,
       standby: false,
       ready: false,
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
       sys: sys ?? snapshot.bp.sys,
       dia: dia ?? snapshot.bp.dia,
       map: map ?? snapshot.bp.map,
@@ -415,30 +473,31 @@ export async function connectRealHardwareDevice(params: {
 
   let latestProgressText = '';
   let lastProgressSyncAt = 0;
+  let enteredStandbyDuringSetup = false;
+
+  if (!params.silentOnly) {
+    setHardwareConnectionStatus(device.type, {
+      connectionState: 'connecting',
+      connectionError: undefined,
+      reconnectAttempt: 0,
+      lastStatus: 'Установка соединения...',
+      source: transport,
+    });
+  }
 
   const onProgress = (msg: string) => {
     latestProgressText = msg;
-    if (device.type === 'bp_b05') {
-      snapshot.bp = {
-        ...snapshot.bp,
-        streaming: true,
-        standby: false,
-        lastStatus: msg,
-        lastPacketAt: new Date().toISOString(),
-        source: transport,
-      };
-      notifyListeners();
-    } else if (device.type === 'xiaomi_scale') {
-      snapshot.scale = {
-        ...snapshot.scale,
-        streaming: true,
-        standby: false,
-        lastStatus: msg,
-        lastPacketAt: new Date().toISOString(),
-        source: transport,
-      };
-      notifyListeners();
-    }
+    enteredStandbyDuringSetup = false;
+    setHardwareConnectionStatus(device.type, {
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
+      lastStatus: msg,
+      source: transport,
+      ...(device.type === 'bp_b05' || device.type === 'xiaomi_scale'
+        ? { streaming: true, standby: false }
+        : {}),
+    });
     const now = Date.now();
     if (now - lastProgressSyncAt > 900) {
       lastProgressSyncAt = now;
@@ -457,12 +516,15 @@ export async function connectRealHardwareDevice(params: {
   };
 
   const onStandby = (msg: string) => {
+    enteredStandbyDuringSetup = true;
     let readingLabel = msg;
     if (device.type === 'bp_b05') {
       snapshot.bp = {
         ...snapshot.bp,
         streaming: false,
         standby: true,
+        connectionState: 'standby',
+        connectionError: undefined,
         lastStatus: msg,
       };
       if (snapshot.bp.sys && snapshot.bp.dia) {
@@ -473,6 +535,8 @@ export async function connectRealHardwareDevice(params: {
         ...snapshot.scale,
         streaming: false,
         standby: true,
+        connectionState: 'standby',
+        connectionError: undefined,
         lastStatus: msg,
       };
       if (snapshot.scale.rawWeightKg !== null) {
@@ -493,23 +557,29 @@ export async function connectRealHardwareDevice(params: {
       .catch(() => undefined);
   };
 
+  const onReconnecting = (attempt: number, msg: string) => {
+    setHardwareConnectionStatus(device.type, {
+      connectionState: 'reconnecting',
+      connectionError: undefined,
+      reconnectAttempt: attempt,
+      lastStatus: msg,
+      ...(device.type === 'bp_b05' || device.type === 'xiaomi_scale'
+        ? { streaming: false, standby: true }
+        : { streaming: false }),
+    });
+  };
+
   const onReconnected = (msg: string) => {
-    if (device.type === 'bp_b05') {
-      snapshot.bp = {
-        ...snapshot.bp,
-        streaming: true,
-        standby: false,
-        lastStatus: msg,
-      };
-    } else if (device.type === 'xiaomi_scale') {
-      snapshot.scale = {
-        ...snapshot.scale,
-        streaming: true,
-        standby: false,
-        lastStatus: msg,
-      };
-    }
-    notifyListeners();
+    enteredStandbyDuringSetup = false;
+    setHardwareConnectionStatus(device.type, {
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
+      lastStatus: msg,
+      ...(device.type === 'bp_b05' || device.type === 'xiaomi_scale'
+        ? { streaming: true, standby: false }
+        : { streaming: true }),
+    });
     apiRequest<EquipmentDevice>(`/api/equipment/${device.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
@@ -525,25 +595,41 @@ export async function connectRealHardwareDevice(params: {
 
   const onDisconnect = (reason?: string) => {
     handles.delete(device.type);
+    const errText = reason || 'BLE-соединение завершено устройством.';
+    const chBefore = getSnapshotChannel(device.type);
+    const hasCache = Boolean(chBefore.cachedDeviceName);
     if (device.type === 'bp_b05') {
       snapshot.bp = {
         ...snapshot.bp,
         streaming: false,
         standby: false,
-        ready: Boolean(snapshot.bp.cachedDeviceName),
+        ready: hasCache,
+        connectionState: reason ? 'error' : hasCache ? 'ready' : 'disconnected',
+        connectionError: reason ? errText : undefined,
+        reconnectAttempt: 0,
+        lastStatus: errText,
       };
     } else if (device.type === 'xiaomi_scale') {
       snapshot.scale = {
         ...snapshot.scale,
         streaming: false,
         standby: false,
-        ready: Boolean(snapshot.scale.cachedDeviceName),
+        ready: hasCache,
+        connectionState: reason ? 'error' : hasCache ? 'ready' : 'disconnected',
+        connectionError: reason ? errText : undefined,
+        reconnectAttempt: 0,
+        lastStatus: errText,
       };
     } else {
       clearSnapshotChannel(device.type, true);
+      setChannelCacheMetadata(device.type, {
+        connectionState: reason ? 'error' : hasCache ? 'ready' : 'disconnected',
+        connectionError: reason ? errText : undefined,
+        reconnectAttempt: 0,
+        lastStatus: errText,
+      });
     }
     notifyListeners();
-    const errText = reason || 'BLE-соединение завершено устройством.';
     onDisconnectedNotice?.(`${device.name}: ${errText}`);
     apiRequest<EquipmentDevice>(`/api/equipment/${device.id}`, {
       method: 'PATCH',
@@ -579,6 +665,7 @@ export async function connectRealHardwareDevice(params: {
       onPacket: (pkt) => ingestHardwarePacket(pkt, onDeviceUpdated),
       onProgress,
       onStandby,
+      onReconnecting,
       onReconnected,
       onDisconnect,
     });
@@ -608,6 +695,7 @@ export async function connectRealHardwareDevice(params: {
       onPacket: (pkt) => ingestHardwarePacket(pkt, onDeviceUpdated),
       onProgress,
       onStandby,
+      onReconnecting,
       onReconnected,
       onDisconnect,
     });
@@ -621,16 +709,26 @@ export async function connectRealHardwareDevice(params: {
         : '';
     const initialReadingText =
       latestProgressText ||
+      outcome.result.message ||
       `Подключён (${outcome.result.deviceName || outcome.result.mode})${svcSuffix} — ожидание пакета...`;
 
-    setChannelCacheMetadata(device.type, { ready: false });
+    setChannelCacheMetadata(device.type, {
+      ready: false,
+      connectionState: enteredStandbyDuringSetup ? 'standby' : 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
+      lastStatus: initialReadingText,
+    });
 
     if (device.type === 'bp_b05') {
       snapshot.bp = {
         ...snapshot.bp,
-        streaming: true,
-        standby: false,
+        streaming: !enteredStandbyDuringSetup,
+        standby: enteredStandbyDuringSetup,
         ready: false,
+        connectionState: enteredStandbyDuringSetup ? 'standby' : 'connected',
+        connectionError: undefined,
+        reconnectAttempt: 0,
         lastStatus: initialReadingText,
         source: outcome.result.mode,
       };
@@ -638,15 +736,25 @@ export async function connectRealHardwareDevice(params: {
     } else if (device.type === 'xiaomi_scale') {
       snapshot.scale = {
         ...snapshot.scale,
-        streaming: true,
-        standby: false,
+        streaming: !enteredStandbyDuringSetup,
+        standby: enteredStandbyDuringSetup,
         ready: false,
+        connectionState: enteredStandbyDuringSetup ? 'standby' : 'connected',
+        connectionError: undefined,
+        reconnectAttempt: 0,
         lastStatus: initialReadingText,
         source: outcome.result.mode,
       };
       notifyListeners();
     } else {
-      notifyListeners();
+      setHardwareConnectionStatus(device.type, {
+        connectionState: 'connected',
+        connectionError: undefined,
+        reconnectAttempt: 0,
+        streaming: true,
+        lastStatus: initialReadingText,
+        source: outcome.result.mode,
+      });
     }
 
     const effectiveTransport = outcome.result.mode;
@@ -671,7 +779,7 @@ export async function connectRealHardwareDevice(params: {
 
     const optimisticPatch: Partial<EquipmentDevice> = {
       connected: true,
-      streaming: true,
+      streaming: !enteredStandbyDuringSetup,
       connectionMode: effectiveTransport,
       signalQualityPct: 95,
       ...(outcome.result.batteryPct !== undefined
@@ -701,16 +809,36 @@ export async function connectRealHardwareDevice(params: {
     }));
     onDeviceUpdated(updated);
   } else if (!params.silentOnly) {
-    const updated = await apiRequest<EquipmentDevice>(`/api/equipment/${device.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        connected: false,
+    const ch = getSnapshotChannel(device.type);
+    const hasCache = Boolean(ch.cachedDeviceName);
+    if (outcome.result.cancelled) {
+      setHardwareConnectionStatus(device.type, {
+        connectionState: hasCache ? 'ready' : 'disconnected',
+        connectionError: undefined,
+        reconnectAttempt: 0,
         streaming: false,
-        connectionMode: 'disconnected',
-        lastError: outcome.result.message,
-      }),
-    }).catch(() => null);
-    if (updated) onDeviceUpdated(updated);
+        standby: false,
+      });
+    } else {
+      setHardwareConnectionStatus(device.type, {
+        connectionState: 'error',
+        connectionError: outcome.result.message,
+        reconnectAttempt: 0,
+        lastStatus: outcome.result.message,
+        streaming: false,
+        standby: false,
+      });
+      const updated = await apiRequest<EquipmentDevice>(`/api/equipment/${device.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          connected: false,
+          streaming: false,
+          connectionMode: 'disconnected',
+          lastError: outcome.result.message,
+        }),
+      }).catch(() => null);
+      if (updated) onDeviceUpdated(updated);
+    }
   }
 
   return outcome.result;
@@ -892,8 +1020,17 @@ export async function forgetCachedBleDevice(
   onDeviceUpdated?: (dev: EquipmentDevice) => void
 ): Promise<void> {
   await removeBleDeviceCache(type);
+  const active = handles.has(type);
   setChannelCacheMetadata(type, {
     ready: false,
+    ...(active
+      ? {}
+      : {
+          connectionState: 'disconnected',
+          connectionError: undefined,
+          reconnectAttempt: 0,
+          lastStatus: undefined,
+        }),
     cachedDeviceName: undefined,
     cachedTransport: undefined,
     cachedAddress: undefined,
@@ -905,11 +1042,12 @@ export async function forgetCachedBleDevice(
     lastConnectedAt: undefined,
   });
   notifyListeners();
-  if (device && !handles.has(type)) {
+  if (device && !active) {
     onDeviceUpdated?.({
       ...device,
       connected: false,
       streaming: false,
+      lastError: '',
     });
   }
 }
@@ -924,8 +1062,17 @@ export async function clearAllCachedBleDevices(): Promise<void> {
     'bp_b05',
   ];
   types.forEach((t) => {
+    const active = handles.has(t);
     setChannelCacheMetadata(t, {
       ready: false,
+      ...(active
+        ? {}
+        : {
+            connectionState: 'disconnected',
+            connectionError: undefined,
+            reconnectAttempt: 0,
+            lastStatus: undefined,
+          }),
       cachedDeviceName: undefined,
       cachedTransport: undefined,
       cachedAddress: undefined,
@@ -972,10 +1119,19 @@ export async function waitForNextBpReading(opts?: {
   const timeoutMs = opts?.timeoutMs ?? 60000;
   return new Promise((resolve) => {
     let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const cleanupTimers = (timer: ReturnType<typeof setTimeout>) => {
+      clearTimeout(timer);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
     const onPacket = (pkt: LiveHardwarePacket) => {
       if (settled || pkt.type !== 'bp_b05' || !pkt.sys || !pkt.dia) return;
       settled = true;
-      clearTimeout(timer);
+      cleanupTimers(timer);
       bpWaiters.delete(onPacket);
       const map = pkt.map || Math.round(pkt.dia + (pkt.sys - pkt.dia) / 3);
       const pulse = pkt.pulse || 0;
@@ -999,6 +1155,7 @@ export async function waitForNextBpReading(opts?: {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      cleanupTimers(timer);
       bpWaiters.delete(onPacket);
       resolve({
         success: false,
@@ -1014,13 +1171,179 @@ export async function waitForNextBpReading(opts?: {
       });
     }, timeoutMs);
 
+    if (handle.reconnect) {
+      let attempt = 0;
+      pollTimer = setInterval(() => {
+        if (!settled && !snapshot.bp.streaming) {
+          attempt += 1;
+          setHardwareConnectionStatus('bp_b05', {
+            connectionState: 'reconnecting',
+            reconnectAttempt: attempt,
+            lastStatus: `Попытка переподключения (${attempt})...`,
+          });
+          void handle.reconnect?.().catch(() => false);
+        }
+      }, 2500);
+    }
+
     bpWaiters.add(onPacket);
   });
 }
 
-function preserveCacheFields(ch: CachedChannelMetadata): CachedChannelMetadata {
+export function syncEquipmentStandbyFromServer(dev: EquipmentDevice) {
+  if (!handles.has(dev.type)) return;
+  if (dev.type === 'bp_b05' && dev.connected && !dev.streaming) {
+    if (snapshot.bp.streaming || !snapshot.bp.standby || snapshot.bp.connectionState !== 'standby') {
+      snapshot.bp = {
+        ...snapshot.bp,
+        streaming: false,
+        standby: true,
+        connectionState: 'standby',
+        connectionError: undefined,
+        lastStatus: dev.lastReadingText || snapshot.bp.lastStatus,
+      };
+      notifyListeners();
+    }
+  } else if (dev.type === 'xiaomi_scale' && dev.connected && !dev.streaming) {
+    if (snapshot.scale.streaming || !snapshot.scale.standby || snapshot.scale.connectionState !== 'standby') {
+      snapshot.scale = {
+        ...snapshot.scale,
+        streaming: false,
+        standby: true,
+        connectionState: 'standby',
+        connectionError: undefined,
+        lastStatus: dev.lastReadingText || snapshot.scale.lastStatus,
+      };
+      notifyListeners();
+    }
+  }
+}
+
+export interface HardwareConnectionStatusInfo {
+  state: HardwareConnectionState;
+  label: string;
+  detail?: string;
+  attempt?: number;
+  transportLabel?: string;
+}
+
+export function getHardwareConnectionStatus(
+  dev: EquipmentDevice,
+  liveSnap: LiveSensorsSnapshot = snapshot
+): HardwareConnectionStatusInfo {
+  const ch =
+    dev.type === 'esp32_limbs'
+      ? liveSnap.esp32
+      : dev.type === 'myoblue_emg'
+      ? liveSnap.myoblue
+      : dev.type === 'wahoo_tickr'
+      ? liveSnap.wahoo
+      : dev.type === 'xiaomi_scale'
+      ? liveSnap.scale
+      : liveSnap.bp;
+
+  const isStandby =
+    (dev.type === 'xiaomi_scale' && Boolean(liveSnap.scale.standby) && !liveSnap.scale.streaming) ||
+    (dev.type === 'bp_b05' && Boolean(liveSnap.bp.standby) && !liveSnap.bp.streaming);
+
+  const transportCode =
+    (ch as { source?: string }).source ||
+    (dev.connectionMode !== 'disconnected' ? dev.connectionMode : undefined) ||
+    ch.cachedTransport ||
+    dev.hardwareConfig?.transport;
+
+  const transportLabel =
+    transportCode === 'native_bluetooth'
+      ? 'Штатный BT'
+      : transportCode === 'web_serial'
+      ? 'USB Serial'
+      : transportCode === 'websocket_bridge'
+      ? 'Wi-Fi / WS'
+      : transportCode === 'http_bridge'
+      ? 'HTTP Bridge'
+      : transportCode === 'web_bluetooth'
+      ? 'Web BLE'
+      : undefined;
+
+  if (ch.connectionState === 'reconnecting') {
+    const attempt = ch.reconnectAttempt || 1;
+    return {
+      state: 'reconnecting',
+      label: 'Попытка переподключения...',
+      detail: ch.lastStatus || `Попытка #${attempt}`,
+      attempt,
+      transportLabel,
+    };
+  }
+
+  if (ch.connectionState === 'connecting') {
+    return {
+      state: 'connecting',
+      label: 'Подключение...',
+      detail: ch.lastStatus,
+      transportLabel,
+    };
+  }
+
+  if (ch.connectionState === 'error') {
+    return {
+      state: 'error',
+      label: 'Ошибка',
+      detail: ch.connectionError || dev.lastError || ch.lastStatus,
+      transportLabel,
+    };
+  }
+
+  if (ch.connectionState === 'standby' || isStandby) {
+    return {
+      state: 'standby',
+      label: 'Ожидание замера',
+      detail: ch.lastStatus,
+      transportLabel,
+    };
+  }
+
+  if (ch.connectionState === 'connected' || ch.streaming || dev.connected) {
+    return {
+      state: 'connected',
+      label: 'Подключено',
+      detail: ch.lastStatus,
+      transportLabel,
+    };
+  }
+
+  if (dev.lastError && !ch.ready) {
+    return {
+      state: 'error',
+      label: 'Ошибка',
+      detail: dev.lastError,
+      transportLabel,
+    };
+  }
+
+  if (ch.connectionState === 'ready' || ch.ready) {
+    return {
+      state: 'ready',
+      label: 'Готов к работе',
+      detail: ch.cachedDeviceName ? `${ch.cachedDeviceName}` : undefined,
+      transportLabel,
+    };
+  }
+
   return {
-    ready: Boolean(ch.cachedDeviceName),
+    state: 'disconnected',
+    label: 'Отключено',
+    transportLabel,
+  };
+}
+
+function preserveCacheFields(ch: CachedChannelMetadata): CachedChannelMetadata {
+  const ready = Boolean(ch.cachedDeviceName);
+  return {
+    ready,
+    connectionState: ready ? 'ready' : 'disconnected',
+    connectionError: undefined,
+    reconnectAttempt: 0,
     cachedDeviceName: ch.cachedDeviceName,
     cachedTransport: ch.cachedTransport,
     cachedAddress: ch.cachedAddress,

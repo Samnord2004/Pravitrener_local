@@ -36,6 +36,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -299,6 +300,9 @@ public class BluetoothBridge {
           @Override
           public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+              }
               gatt.discoverServices();
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
               activeGatts.remove(address);
@@ -313,7 +317,11 @@ public class BluetoothBridge {
               emitError(address, equipmentType, "Ошибка чтения сервисов GATT: " + status);
               return;
             }
+            List<BluetoothGattDescriptor> primaryDescs = new ArrayList<>();
+            List<BluetoothGattDescriptor> fallbackDescs = new ArrayList<>();
             for (BluetoothGattService svc : gatt.getServices()) {
+              String svcUuid = svc.getUuid().toString().toLowerCase(Locale.ROOT);
+              boolean isGenericAttr = svcUuid.startsWith("00001800-") || svcUuid.startsWith("00001801-");
               for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
                 int props = ch.getProperties();
                 boolean canNotify = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0;
@@ -326,11 +334,19 @@ public class BluetoothBridge {
                         canIndicate
                             ? BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
                             : BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                    cccdQueue.add(desc);
-                    subscribedUuids.add(ch.getUuid().toString());
+                    if (isGenericAttr) {
+                      fallbackDescs.add(desc);
+                    } else {
+                      primaryDescs.add(desc);
+                    }
                   }
                 }
               }
+            }
+            List<BluetoothGattDescriptor> selected = !primaryDescs.isEmpty() ? primaryDescs : fallbackDescs;
+            for (BluetoothGattDescriptor desc : selected) {
+              cccdQueue.add(desc);
+              subscribedUuids.add(desc.getCharacteristic().getUuid().toString());
             }
             flushNextDescriptor(gatt);
           }
@@ -338,6 +354,9 @@ public class BluetoothBridge {
           @Override
           public void onDescriptorWrite(
               BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+            if (status != BluetoothGatt.GATT_SUCCESS && descriptor != null && descriptor.getCharacteristic() != null) {
+              subscribedUuids.remove(descriptor.getCharacteristic().getUuid().toString());
+            }
             flushNextDescriptor(gatt);
           }
 

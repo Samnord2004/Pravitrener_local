@@ -54,6 +54,7 @@ import {
   connectCachedHardwareDevice,
   connectRealHardwareDevice,
   disconnectRealHardwareDevice,
+  getHardwareConnectionStatus,
   hasActiveHardwareHandle,
   ingestHardwarePacket,
   useHardwareTelemetry,
@@ -2717,19 +2718,10 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-1.5">
               {equipment.map((dev, idx) => {
                 const isBusy = sensorBusyId === dev.id;
-                const isStandby =
-                  (dev.type === 'xiaomi_scale' && liveSensors.scale.standby && !liveSensors.scale.streaming) ||
-                  (dev.type === 'bp_b05' && liveSensors.bp.standby && !liveSensors.bp.streaming);
-                const isStreaming =
-                  dev.type === 'esp32_limbs'
-                    ? liveSensors.esp32.streaming
-                    : dev.type === 'myoblue_emg'
-                    ? liveSensors.myoblue.streaming
-                    : dev.type === 'wahoo_tickr'
-                    ? liveSensors.wahoo.streaming
-                    : dev.type === 'xiaomi_scale'
-                    ? liveSensors.scale.streaming
-                    : liveSensors.bp.streaming;
+                const statusInfo = getHardwareConnectionStatus(dev, liveSensors);
+                const isStandby = statusInfo.state === 'standby';
+                const isReconnecting = statusInfo.state === 'reconnecting' || statusInfo.state === 'connecting';
+                const isError = statusInfo.state === 'error';
                 const chMeta =
                   dev.type === 'esp32_limbs'
                     ? liveSensors.esp32
@@ -2740,17 +2732,18 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                     : dev.type === 'xiaomi_scale'
                     ? liveSensors.scale
                     : liveSensors.bp;
-                const active = dev.connected || isStreaming || isStandby;
-                const isReady = !active && Boolean(chMeta.ready);
+                const active = statusInfo.state === 'connected' || isStandby || isReconnecting;
+                const isReady = !active && !isError && Boolean(chMeta.ready);
                 return (
                   <button
                     key={dev.id}
                     type="button"
                     disabled={isBusy}
                     title={
-                      isReady
+                      statusInfo.detail ||
+                      (isReady
                         ? `Готов к работе (${chMeta.cachedDeviceName || dev.name}) — нажмите для подключения в 1 клик`
-                        : dev.lastError || dev.lastReadingText
+                        : dev.lastError || dev.lastReadingText)
                     }
                     onClick={() => toggleEquipmentConnect(dev)}
                     className={`text-left px-2 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
@@ -2758,8 +2751,12 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                         ? 'col-span-2 sm:col-span-1 lg:col-span-2'
                         : ''
                     } ${
-                      active
+                      statusInfo.state === 'connected' || isStandby
                         ? 'border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/20'
+                        : isReconnecting
+                        ? 'border-sky-500/60 bg-sky-50/50 dark:bg-sky-950/25'
+                        : isError
+                        ? 'border-rose-500/60 bg-rose-50/40 dark:bg-rose-950/20'
                         : isReady
                         ? 'border-sky-500/60 bg-sky-50/40 dark:bg-sky-950/20 hover:border-cyan-500'
                         : 'border-dashed border-slate-300 dark:border-slate-700 hover:border-cyan-500/70'
@@ -2769,29 +2766,55 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                       <div className="flex items-center gap-1 min-w-0 text-slate-900 dark:text-slate-100">
                         <span
                           className={
-                            active
+                            statusInfo.state === 'connected' || isStandby
                               ? 'text-emerald-600 dark:text-emerald-400 shrink-0'
+                              : isReconnecting
+                              ? 'text-sky-600 dark:text-sky-400 shrink-0'
+                              : isError
+                              ? 'text-rose-600 dark:text-rose-400 shrink-0'
                               : isReady
                               ? 'text-sky-600 dark:text-sky-400 shrink-0'
                               : 'text-slate-400 shrink-0'
                           }
                         >
-                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : deviceIcon(dev.type)}
+                          {isBusy || isReconnecting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : isError ? (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          ) : (
+                            deviceIcon(dev.type)
+                          )}
                         </span>
                         <span className="text-[11px] font-semibold truncate">{dev.name}</span>
                       </div>
                       <span
                         className={`text-[10px] font-mono shrink-0 ${
-                          active
-                            ? isStandby
-                              ? 'text-cyan-600 dark:text-cyan-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
+                          statusInfo.state === 'connected'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : isStandby
+                            ? 'text-cyan-600 dark:text-cyan-400'
+                            : isReconnecting
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : isError
+                            ? 'text-rose-600 dark:text-rose-400'
                             : isReady
                             ? 'text-sky-600 dark:text-sky-400'
                             : 'text-slate-400'
                         }`}
                       >
-                        {active ? (isStandby ? '● Ожид.' : '● LIVE') : isReady ? '● Готов' : 'Подкл.'}
+                        {statusInfo.state === 'connected'
+                          ? '● Подкл.'
+                          : isStandby
+                          ? '● Ожид.'
+                          : statusInfo.state === 'reconnecting'
+                          ? 'Переподкл...'
+                          : statusInfo.state === 'connecting'
+                          ? 'Подкл...'
+                          : isError
+                          ? 'Ошибка'
+                          : isReady
+                          ? 'Готов'
+                          : 'Откл.'}
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums gap-2">
@@ -2819,8 +2842,8 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                             : 'Готов к работе (1 клик)'}
                         </span>
                       ) : (
-                        <span className={`text-[10px] truncate ${dev.lastError ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}`}>
-                          {dev.lastError || 'Нажмите для реального BLE'}
+                        <span className={`text-[10px] truncate ${isError || dev.lastError ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
+                          {statusInfo.detail || dev.lastError || 'Нажмите для реального BLE'}
                         </span>
                       )}
                       {dev.type === 'bp_b05' && active && (

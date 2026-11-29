@@ -56,6 +56,7 @@ import type {
 import {
   hydrateBleDevicesFromCache,
   ingestHardwarePacket,
+  syncEquipmentStandbyFromServer,
   syncHardwareDeviceRegistry,
 } from './utils/hardwareManager';
 import {
@@ -494,6 +495,7 @@ export default function App() {
             );
           } else if (msg.event === 'equipment:updated') {
             const dev = msg.payload as EquipmentDevice;
+            syncEquipmentStandbyFromServer(dev);
             setData((prev) =>
               prev
                 ? { ...prev, equipment: prev.equipment.map((x) => (x.id === dev.id ? dev : x)) }
