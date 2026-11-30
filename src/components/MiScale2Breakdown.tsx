@@ -203,8 +203,35 @@ export const MiScale2Breakdown: React.FC<MiScale2BreakdownProps> = ({
     setOpenKeys(map);
   };
 
+  const hasHeightForBia = heightCm > 0 && metrics.bmi > 0;
   const scoreItem = items.find((i) => i.key === 'bodyScore');
   const bmiItem = items.find((i) => i.key === 'bmi');
+  const weightItem = items.find((i) => i.key === 'weight');
+
+  if (!hasHeightForBia) {
+    const impExtra = extras.find((e) => e.key === 'impedanceOhm');
+    return (
+      <div className="space-y-3">
+        <div className="text-xs text-slate-600 dark:text-slate-300">
+          Вес: <span className="font-mono font-bold tabular-nums">{metrics.weightKg} кг</span>
+          {metrics.impedanceOhm ? (
+            <span className="ml-2 font-mono text-slate-500">· BIA {metrics.impedanceOhm} Ω</span>
+          ) : null}
+          <span className="ml-2 text-slate-500">
+            — укажите рост клиента (первое посещение), чтобы рассчитать ИМТ и состав тела.
+          </span>
+        </div>
+        {impExtra && (
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 text-xs">
+            <span className="font-semibold">{impExtra.title}: </span>
+            <span className="font-mono font-bold">{impExtra.valueText}</span>
+            <span className="text-slate-500 ml-2">{impExtra.meaning}</span>
+          </div>
+        )}
+        {weightItem && metrics.idealWeightKg > 0 && null}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

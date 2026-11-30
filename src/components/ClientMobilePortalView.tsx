@@ -1330,8 +1330,13 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <div className="text-xs text-slate-500">Рост до → после</div>
                   <div className="font-mono text-xl font-bold mt-1 tabular-nums">
-                    {latestAnthro.heightBeforeCm.toFixed(1)}
-                    {latestAnthro.heightAfterCm ? ` → ${latestAnthro.heightAfterCm.toFixed(1)}` : ''} см
+                    {latestAnthro.heightBeforeCm > 0
+                      ? `${latestAnthro.heightBeforeCm.toFixed(1)}${
+                          latestAnthro.heightAfterCm ? ` → ${latestAnthro.heightAfterCm.toFixed(1)}` : ''
+                        } см`
+                      : latestAnthro.heightAfterCm
+                      ? `${latestAnthro.heightAfterCm.toFixed(1)} см`
+                      : 'Не указан'}
                   </div>
                   {typeof latestAnthro.heightDeltaCm === 'number' && (
                     <div className="text-xs font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
@@ -1346,7 +1351,9 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                     {latestAnthro.weightKg} кг
                   </div>
                   <div className="text-xs font-mono text-slate-500 mt-0.5">
-                    ИМТ {latestAnthro.bmi} · Идеал {latestAnthro.idealWeightKg} кг
+                    {latestAnthro.bmi > 0
+                      ? `ИМТ ${latestAnthro.bmi} · Идеал ${latestAnthro.idealWeightKg} кг`
+                      : `BIA ${latestAnthro.impedanceOhm} Ω · укажите рост`}
                   </div>
                 </div>
                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -1361,7 +1368,7 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <div className="text-xs text-slate-500">Оценка тела · Гибкость</div>
                   <div className="font-mono text-xl font-bold mt-1 tabular-nums">
-                    {latestAnthro.bodyScore}/100
+                    {latestAnthro.bodyScore > 0 ? `${latestAnthro.bodyScore}/100` : '—'}
                   </div>
                   <div className="text-xs font-mono text-slate-500 mt-0.5">
                     Гибкость {latestAnthro.flexibilityScore}/100 · Боль {latestAnthro.painIndex}/10
@@ -1374,7 +1381,7 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                   metrics={latestAnthro}
                   gender={client?.gender || 'male'}
                   ageYears={new Date().getFullYear() - (client?.birthYear || 1990)}
-                  heightCm={latestAnthro.heightAfterCm ?? latestAnthro.heightBeforeCm ?? latestAnthro.heightCm ?? 175}
+                  heightCm={latestAnthro.heightAfterCm ?? latestAnthro.heightBeforeCm ?? latestAnthro.heightCm ?? 0}
                 />
               </div>
             </div>

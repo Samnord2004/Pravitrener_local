@@ -91,8 +91,14 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   );
   const latestClientAnthro =
     selectedClient?.anthropometry[selectedClient.anthropometry.length - 1];
-  const [heightInputCm, setHeightInputCm] = useState<number>(
-    latestClientAnthro?.heightBeforeCm || latestClientAnthro?.heightCm || 176
+  const initialClientHeight =
+    latestClientAnthro?.heightBeforeCm && latestClientAnthro.heightBeforeCm > 0
+      ? latestClientAnthro.heightBeforeCm
+      : latestClientAnthro?.heightCm && latestClientAnthro.heightCm > 0
+      ? latestClientAnthro.heightCm
+      : 0;
+  const [heightInputCm, setHeightInputCm] = useState<string>(
+    initialClientHeight > 0 ? String(initialClientHeight) : ''
   );
 
   // Bridge info (ESP32 / local BLE gateway HTTP push)
@@ -150,9 +156,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     setTargetClientId(id);
     const cl = clients.find((c) => c.id === id);
     const last = cl?.anthropometry[cl.anthropometry.length - 1];
-    if (last) {
-      setHeightInputCm(last.heightBeforeCm || last.heightCm || 175);
-    }
+    const h =
+      last?.heightBeforeCm && last.heightBeforeCm > 0
+        ? last.heightBeforeCm
+        : last?.heightCm && last.heightCm > 0
+        ? last.heightCm
+        : 0;
+    setHeightInputCm(h > 0 ? String(h) : '');
   };
 
   const iconFor = (type: EquipmentDevice['type']) => {
@@ -476,19 +486,24 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     }
   };
 
+  const parsedHeightInputCm = useMemo(() => {
+    const n = Number(heightInputCm);
+    return Number.isFinite(n) && n > 90 && n < 240 ? Number(n.toFixed(1)) : 0;
+  }, [heightInputCm]);
+
   // Preview real captured scale metrics (NO Math.random!)
   const realScaleMetrics = useMemo(() => {
     if (!selectedClient || liveSensors.scale.rawWeightKg === null) return null;
     const ageYears = new Date().getFullYear() - (selectedClient.birthYear || 1990);
     return calculateMiScale2Metrics({
       rawWeightKg: liveSensors.scale.rawWeightKg,
-      heightCm: heightInputCm,
+      heightCm: parsedHeightInputCm,
       ageYears,
       gender: selectedClient.gender || 'male',
       rawImpedanceOhm: liveSensors.scale.rawImpedanceOhm ?? undefined,
       calibration: activeCalibration,
     });
-  }, [selectedClient, liveSensors.scale.rawWeightKg, liveSensors.scale.rawImpedanceOhm, heightInputCm, activeCalibration]);
+  }, [selectedClient, liveSensors.scale.rawWeightKg, liveSensors.scale.rawImpedanceOhm, parsedHeightInputCm, activeCalibration]);
 
   const hasRealSyncData = Boolean(
     realScaleMetrics || (liveSensors.bp.sys !== null && liveSensors.bp.dia !== null)
@@ -503,7 +518,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         realScaleMetrics ||
         calculateMiScale2Metrics({
           rawWeightKg: latestClientAnthro?.weightKg || 70,
-          heightCm: heightInputCm,
+          heightCm: parsedHeightInputCm,
           ageYears,
           gender: selectedClient.gender || 'male',
           rawImpedanceOhm: latestClientAnthro?.impedanceOhm,
@@ -521,8 +536,8 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
       await onSyncClientReading(selectedClient.id, {
         ...fallbackMetrics,
         phase: 'before',
-        heightCm: heightInputCm,
-        heightBeforeCm: heightInputCm,
+        heightCm: parsedHeightInputCm,
+        heightBeforeCm: parsedHeightInputCm,
         bpSys: sys,
         bpDia: dia,
         pulseRest: pulse,
@@ -870,7 +885,9 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
             {hasRealSyncData
               ? `Готово к записи: ${
                   realScaleMetrics
-                    ? `Вес ${realScaleMetrics.weightKg} кг, жир ${realScaleMetrics.bodyFatPct}%, мышцы ${realScaleMetrics.muscleMassKg} кг, BIA ${realScaleMetrics.impedanceOhm} Ω`
+                    ? realScaleMetrics.bmi > 0
+                      ? `Вес ${realScaleMetrics.weightKg} кг, жир ${realScaleMetrics.bodyFatPct}%, мышцы ${realScaleMetrics.muscleMassKg} кг, BIA ${realScaleMetrics.impedanceOhm} Ω`
+                      : `Вес ${realScaleMetrics.weightKg} кг, BIA ${realScaleMetrics.impedanceOhm} Ω`
                     : ''
                 }${realScaleMetrics && liveSensors.bp.sys ? ' · ' : ''}${
                   liveSensors.bp.sys ? `АД ${liveSensors.bp.sys}/${liveSensors.bp.dia}` : ''
@@ -889,15 +906,18 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
             ))}
           </select>
           <div className="flex items-center gap-1.5">
-            <span className="text-xs st-muted">Рост до (см):</span>
+            <span className="text-xs st-muted">
+              {selectedClient?.anthropometry.length ? 'Последующие замеры (см):' : 'Первое посещение (см):'}
+            </span>
             <input
               type="number"
               step="0.1"
               min={100}
               max={230}
+              placeholder={selectedClient?.anthropometry.length ? 'Рост до' : 'Первое посещение'}
               value={heightInputCm}
-              onChange={(e) => setHeightInputCm(Number(e.target.value) || 175)}
-              className="w-20 px-2.5 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+              onChange={(e) => setHeightInputCm(e.target.value)}
+              className="w-28 px-2.5 py-2 text-xs font-mono rounded-lg border st-border st-surface"
             />
           </div>
           <button

@@ -558,6 +558,14 @@ export async function connectRealHardwareDevice(params: {
   };
 
   const onReconnecting = (attempt: number, msg: string) => {
+    if (
+      device.type === 'xiaomi_scale' &&
+      snapshot.scale.rawWeightKg !== null &&
+      snapshot.scale.lastPacketAt &&
+      Date.now() - Date.parse(snapshot.scale.lastPacketAt) < 10000
+    ) {
+      return;
+    }
     setHardwareConnectionStatus(device.type, {
       connectionState: 'reconnecting',
       connectionError: undefined,

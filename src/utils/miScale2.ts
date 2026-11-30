@@ -28,14 +28,35 @@ export function calculateMiScale2Metrics(params: {
   const impOffset = params.calibration?.impedanceOffsetOhm ?? 0;
 
   const weightKg = Number(Math.max(20, (params.rawWeightKg - tare) * gain).toFixed(1));
-  const heightM = Math.max(1.2, params.heightCm / 100);
-  const bmi = Number((weightKg / (heightM * heightM)).toFixed(1));
   const age = Math.max(14, Math.min(95, params.ageYears));
 
   const defaultImp = params.gender === 'male' ? 465 : 535;
   const impedanceOhm = Math.round(
     Math.max(250, Math.min(900, (params.rawImpedanceOhm ?? defaultImp) + impOffset))
   );
+
+  if (!Number.isFinite(params.heightCm) || params.heightCm <= 0) {
+    return {
+      weightKg,
+      bmi: 0,
+      bodyFatPct: 0,
+      muscleMassKg: 0,
+      waterPct: 0,
+      proteinPct: 0,
+      visceralFatLevel: 0,
+      boneMassKg: 0,
+      bmrKcal: 0,
+      idealWeightKg: 0,
+      bodyAgeYears: 0,
+      bodyScore: 0,
+      bodyType: 'Укажите рост',
+      impedanceOhm,
+      balanceTestSec: params.balanceTestSec ?? 38,
+    };
+  }
+
+  const heightM = Math.max(1.2, params.heightCm / 100);
+  const bmi = Number((weightKg / (heightM * heightM)).toFixed(1));
 
   // Calibrated BIA Lean Body Mass & Body Fat % (Xiaomi Mi Scale 2 model)
   const coeffHeight = (params.heightCm * params.heightCm) / impedanceOhm;

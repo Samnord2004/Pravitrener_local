@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   Users,
@@ -493,17 +493,31 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   const selectedClientLatestAnthro =
     selectedClient?.anthropometry[selectedClient.anthropometry.length - 1];
 
+  useEffect(() => {
+    const h =
+      selectedClientLatestAnthro?.heightBeforeCm && selectedClientLatestAnthro.heightBeforeCm > 0
+        ? selectedClientLatestAnthro.heightBeforeCm
+        : selectedClientLatestAnthro?.heightCm && selectedClientLatestAnthro.heightCm > 0
+        ? selectedClientLatestAnthro.heightCm
+        : 0;
+    setScaleHeightBefore(h > 0 ? String(h) : '');
+  }, [
+    selectedClient?.id,
+    selectedClientLatestAnthro?.heightBeforeCm,
+    selectedClientLatestAnthro?.heightCm,
+  ]);
+
   const resolvedScaleHeightCm = useMemo(() => {
     const parsed = Number(scaleHeightBefore);
-    if (parsed > 90 && parsed < 240) return parsed;
-    if (selectedClientLatestAnthro?.heightBeforeCm) {
+    if (Number.isFinite(parsed) && parsed > 90 && parsed < 240) return Number(parsed.toFixed(1));
+    if (selectedClientLatestAnthro?.heightBeforeCm && selectedClientLatestAnthro.heightBeforeCm > 0) {
       return selectedClientLatestAnthro.heightBeforeCm;
     }
-    if (selectedClientLatestAnthro?.heightCm) {
+    if (selectedClientLatestAnthro?.heightCm && selectedClientLatestAnthro.heightCm > 0) {
       return selectedClientLatestAnthro.heightCm;
     }
-    return selectedClient?.gender === 'female' ? 168 : 178;
-  }, [scaleHeightBefore, selectedClientLatestAnthro, selectedClient?.gender]);
+    return 0;
+  }, [scaleHeightBefore, selectedClientLatestAnthro]);
 
   const scaleCalibration = scaleDevice?.calibration || DEFAULT_MI_SCALE_CALIBRATION;
 
@@ -644,14 +658,19 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
             flexibilityScore: selectedClientLatestAnthro?.flexibilityScore ?? 74,
             painIndex: selectedClientLatestAnthro?.painIndex ?? 2,
             calibratedScale: scaleCalibration.calibrated,
-            notes: `Тренер (${currentUser.name}) · Замер BLE Mi Body Composition Scale 2: ${liveScaleMetrics.weightKg} кг, импеданс ${liveScaleMetrics.impedanceOhm} Ω`,
+            notes:
+              resolvedScaleHeightCm > 0
+                ? `Тренер (${currentUser.name}) · Замер BLE Mi Body Composition Scale 2: ${liveScaleMetrics.weightKg} кг, импеданс ${liveScaleMetrics.impedanceOhm} Ω, рост ${resolvedScaleHeightCm.toFixed(1)} см`
+                : `Тренер (${currentUser.name}) · Замер BLE Mi Body Composition Scale 2: ${liveScaleMetrics.weightKg} кг, импеданс ${liveScaleMetrics.impedanceOhm} Ω`,
           }),
         }
       );
       onAnthropometryAdded?.(selectedClient.id, rec);
       setScaleHeightAfter('');
       setScaleMsg(
-        `Сохранено в антропометрию: ${liveScaleMetrics.weightKg} кг · жир ${liveScaleMetrics.bodyFatPct}% · мышцы ${liveScaleMetrics.muscleMassKg} кг.`
+        liveScaleMetrics.bmi > 0
+          ? `Сохранено в антропометрию: ${liveScaleMetrics.weightKg} кг · жир ${liveScaleMetrics.bodyFatPct}% · мышцы ${liveScaleMetrics.muscleMassKg} кг.`
+          : `Сохранено в антропометрию: ${liveScaleMetrics.weightKg} кг.`
       );
     } catch (err) {
       setScaleError(true);
@@ -691,7 +710,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   const openTrainerEditAnthro = (rec: AnthropometryRecord) => {
     setEditingAnthroRec(rec);
     setEditAnthroDate(rec.date || todayStr);
-    setEditAnthroHBefore(String(rec.heightBeforeCm));
+    setEditAnthroHBefore(rec.heightBeforeCm > 0 ? String(rec.heightBeforeCm) : '');
     setEditAnthroHAfter(rec.heightAfterCm !== undefined ? String(rec.heightAfterCm) : '');
     setEditAnthroWeight(String(rec.weightKg));
     setEditAnthroFat(String(rec.bodyFatPct));
@@ -718,7 +737,10 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     setEditAnthroSaving(true);
     setEditAnthroError('');
     try {
-      const parsedBefore = Number(editAnthroHBefore);
+      const parsedBefore =
+        editAnthroHBefore.trim() && Number(editAnthroHBefore) > 0
+          ? Number(Number(editAnthroHBefore).toFixed(1))
+          : 0;
       const parsedAfter = editAnthroHAfter.trim() ? Number(editAnthroHAfter) : null;
       const parsedWeight = Number(editAnthroWeight);
       const payload: Record<string, unknown> = {
@@ -1338,8 +1360,10 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                       </div>
                       {latestAnthro && (
                         <div className="text-[10px] font-mono st-muted mt-1">
-                          Рост {latestAnthro.heightBeforeCm.toFixed(1)} см · Вес{' '}
-                          {latestAnthro.weightKg} кг · АД {latestAnthro.bpSys}/{latestAnthro.bpDia}
+                          {latestAnthro.heightBeforeCm > 0
+                            ? `Рост ${latestAnthro.heightBeforeCm.toFixed(1)} см · `
+                            : ''}
+                          Вес {latestAnthro.weightKg} кг · АД {latestAnthro.bpSys}/{latestAnthro.bpDia}
                         </div>
                       )}
                     </button>
@@ -1545,13 +1569,13 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                               <Ruler className="w-3 h-3" /> Рост (до → после)
                             </div>
                             <div className="font-mono text-sm font-bold mt-1">
-                              {latest
-                                ? `${latest.heightBeforeCm.toFixed(1)}${
+                              {latest && (latest.heightBeforeCm > 0 || (latest.heightAfterCm ?? 0) > 0)
+                                ? `${latest.heightBeforeCm > 0 ? latest.heightBeforeCm.toFixed(1) : '—'}${
                                     latest.heightAfterCm
                                       ? ` → ${latest.heightAfterCm.toFixed(1)}`
                                       : ''
                                   } см`
-                                : 'Нет замера'}
+                                : 'Не указан'}
                             </div>
                           </div>
                           <div className="p-3 rounded-lg st-surface-muted border st-border">
@@ -1680,29 +1704,28 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
 
                           <div className="flex flex-wrap items-end gap-2.5 text-xs">
                             <label className="space-y-1">
-                              <span className="block text-[11px] st-muted">Рост до (см)</span>
+                              <span className="block text-[11px] st-muted">
+                                {latest ? 'Последующие замеры (рост до, см)' : 'Первое посещение (рост, см)'}
+                              </span>
                               <input
                                 type="number"
                                 step="0.1"
                                 min={100}
                                 max={235}
-                                value={scaleHeightBefore || String(resolvedScaleHeightCm)}
+                                placeholder={latest ? 'Рост до' : 'Первое посещение'}
+                                value={scaleHeightBefore}
                                 onChange={(e) => setScaleHeightBefore(e.target.value)}
-                                className="w-24 px-2.5 py-1.5 text-xs font-mono rounded-lg border st-border st-surface select-text"
+                                className="w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border st-border st-surface select-text"
                               />
                             </label>
                             <label className="space-y-1">
-                              <span className="block text-[11px] st-muted">Рост после (см, опц.)</span>
+                              <span className="block text-[11px] st-muted">Последующие замеры (рост после, см)</span>
                               <input
                                 type="number"
                                 step="0.1"
                                 min={100}
                                 max={235}
-                                placeholder={
-                                  latest
-                                    ? String((latest.heightBeforeCm + 0.8).toFixed(1))
-                                    : 'После сессии'
-                                }
+                                placeholder="После сессии"
                                 value={scaleHeightAfter}
                                 onChange={(e) => setScaleHeightAfter(e.target.value)}
                                 className="w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border st-border st-surface select-text"
@@ -1746,11 +1769,22 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                                 <span className="font-bold st-accent-text">
                                   {liveScaleMetrics.weightKg} кг
                                 </span>
-                                <span>Жир {liveScaleMetrics.bodyFatPct}%</span>
-                                <span>Мышцы {liveScaleMetrics.muscleMassKg} кг</span>
-                                <span>Вода {liveScaleMetrics.waterPct}%</span>
-                                <span>ИМТ {liveScaleMetrics.bmi}</span>
-                                <span>Оценка {liveScaleMetrics.bodyScore}/100</span>
+                                {liveScaleMetrics.bmi > 0 ? (
+                                  <>
+                                    <span>Жир {liveScaleMetrics.bodyFatPct}%</span>
+                                    <span>Мышцы {liveScaleMetrics.muscleMassKg} кг</span>
+                                    <span>Вода {liveScaleMetrics.waterPct}%</span>
+                                    <span>ИМТ {liveScaleMetrics.bmi}</span>
+                                    <span>Оценка {liveScaleMetrics.bodyScore}/100</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>BIA {liveScaleMetrics.impedanceOhm} Ω</span>
+                                    <span className="font-sans text-[11px] st-muted">
+                                      Укажите рост для расчёта ИМТ и состава тела
+                                    </span>
+                                  </>
+                                )}
                               </div>
                               <button
                                 type="button"
@@ -1791,7 +1825,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                                 .reverse()
                                 .map((rec) => {
                                   const delta =
-                                    rec.heightAfterCm !== undefined
+                                    rec.heightAfterCm !== undefined && rec.heightBeforeCm > 0
                                       ? +(rec.heightAfterCm - rec.heightBeforeCm).toFixed(1)
                                       : null;
                                   const isConfirming = confirmDeleteAnthroId === rec.id;
@@ -1805,11 +1839,16 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                                         <div className="flex flex-wrap items-center gap-2 font-mono">
                                           <span className="font-semibold">{rec.date}</span>
                                           <span>
-                                            Рост: {rec.heightBeforeCm.toFixed(1)}
-                                            {rec.heightAfterCm !== undefined
-                                              ? ` → ${rec.heightAfterCm.toFixed(1)}`
-                                              : ''}{' '}
-                                            см
+                                            Рост:{' '}
+                                            {rec.heightBeforeCm > 0
+                                              ? `${rec.heightBeforeCm.toFixed(1)}${
+                                                  rec.heightAfterCm !== undefined
+                                                    ? ` → ${rec.heightAfterCm.toFixed(1)}`
+                                                    : ''
+                                                } см`
+                                              : rec.heightAfterCm !== undefined
+                                              ? `${rec.heightAfterCm.toFixed(1)} см`
+                                              : 'не указан'}
                                           </span>
                                           {delta !== null && (
                                             <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
@@ -2980,13 +3019,13 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="st-muted">Рост ДО (см)</span>
+                  <span className="st-muted">Первое посещение / рост ДО (см)</span>
                   <input
                     type="number"
                     step="0.1"
                     min={100}
                     max={235}
-                    required
+                    placeholder="Не указан"
                     value={editAnthroHBefore}
                     onChange={(e) => setEditAnthroHBefore(e.target.value)}
                     className="w-full px-2.5 py-2 rounded-lg border st-border st-surface-muted font-mono"

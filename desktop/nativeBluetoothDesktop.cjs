@@ -237,6 +237,41 @@ function Await-AsyncOp($op, $resultType) {
 $macHex = ($env:ETALON_BT_MAC -replace '[:\\-]', '')
 $addr = [Convert]::ToUInt64($macHex, 16)
 $reqType = [string]$env:ETALON_BT_ADDR_TYPE
+$eqType = [string]$env:ETALON_EQUIPMENT_TYPE
+
+$advWatcher = $null
+$advWatcherStarted = $false
+if ($eqType -eq 'xiaomi_scale') {
+  try {
+    [Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null
+    $advWatcher = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher
+    $advWatcher.ScanningMode = [Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode]::Active
+    $script:targetScaleAddr = $addr
+    $null = Register-ObjectEvent -InputObject $advWatcher -EventName 'Received' -Action {
+      try {
+        if ($EventArgs.BluetoothAddress -ne $script:targetScaleAddr) { return }
+        foreach ($sec in $EventArgs.Advertisement.DataSections) {
+          if ([int]$sec.DataType -eq 0x16 -and $sec.Data.Length -ge 5) {
+            $bytes = New-Object byte[] $sec.Data.Length
+            $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($sec.Data)
+            $reader.ReadBytes($bytes)
+            if (($bytes[0] -eq 0x1B -or $bytes[0] -eq 0x1D) -and $bytes[1] -eq 0x18) {
+              $payloadLen = $bytes.Length - 2
+              $payload = New-Object byte[] $payloadLen
+              [Array]::Copy($bytes, 2, $payload, 0, $payloadLen)
+              $b64 = [Convert]::ToBase64String($payload)
+              $cu = if ($bytes[0] -eq 0x1B) { '0000181b-0000-1000-8000-00805f9b34fb' } else { '0000181d-0000-1000-8000-00805f9b34fb' }
+              [Console]::Out.WriteLine("DATA|" + $cu + "|" + $b64)
+              [Console]::Out.Flush()
+            }
+          }
+        }
+      } catch {}
+    }
+    $advWatcher.Start()
+    $advWatcherStarted = $true
+  } catch {}
+}
 
 $candidates = @()
 if ($reqType -eq 'random') {
@@ -272,114 +307,119 @@ foreach ($candType in $candidates) {
   } catch {}
 }
 
-if ($null -eq $dev -or $null -eq $svcResult) { throw "BLE device not reachable via Windows Bluetooth" }
+if (($null -eq $dev -or $null -eq $svcResult) -and -not $advWatcherStarted) { throw "BLE device not reachable via Windows Bluetooth" }
 
 $gattSession = $null
-try {
-  $gattSession = Await-AsyncOp ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession]::FromDeviceIdAsync($dev.BluetoothDeviceId)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession])
-  if ($null -ne $gattSession) { $gattSession.MaintainConnection = $true }
-} catch {}
-
-# Order telemetry/medical services first; defer generic 0x1800/0x1801 so 0x2A05 Service Changed doesn't mask real subscription failure
-$allServices = @($svcResult.Services)
-$telemetryServices = @()
-$fallbackServices = @()
-foreach ($svc in $allServices) {
-  $su = $svc.Uuid.ToString().ToLower()
-  if ($su.StartsWith('00001800-') -or $su.StartsWith('00001801-')) {
-    $fallbackServices += $svc
-  } elseif ($su -match '^0000(1810|181b|181d|180d|fff0|ffe0|ae00|ae30)-' -or $su.StartsWith('cdeacd80-') -or $su.StartsWith('6e400001-')) {
-    $telemetryServices = @($svc) + $telemetryServices
-  } else {
-    $telemetryServices += $svc
-  }
-}
-
 $subscribed = @()
 $writeChar = $null
 $pairingTried = $false
 
-$subscribeServiceList = {
-  param($svcList)
-  foreach ($svc in $svcList) {
-    $chRes = $null
-    try {
-      $chRes = Await-AsyncOp ($svc.GetCharacteristicsAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
-    } catch {
-      continue
+if ($null -ne $dev -and $null -ne $svcResult) {
+  try {
+    $gattSession = Await-AsyncOp ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession]::FromDeviceIdAsync($dev.BluetoothDeviceId)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession])
+    if ($null -ne $gattSession) { $gattSession.MaintainConnection = $true }
+  } catch {}
+
+  # Order telemetry/medical services first; defer generic 0x1800/0x1801 so 0x2A05 Service Changed doesn't mask real subscription failure
+  $allServices = @($svcResult.Services)
+  $telemetryServices = @()
+  $fallbackServices = @()
+  foreach ($svc in $allServices) {
+    $su = $svc.Uuid.ToString().ToLower()
+    if ($su.StartsWith('00001800-') -or $su.StartsWith('00001801-')) {
+      $fallbackServices += $svc
+    } elseif ($su -match '^0000(1810|181b|181d|180d|fff0|ffe0|ae00|ae30)-' -or $su.StartsWith('cdeacd80-') -or $su.StartsWith('6e400001-')) {
+      $telemetryServices = @($svc) + $telemetryServices
+    } else {
+      $telemetryServices += $svc
     }
-    if ($null -eq $chRes -or $null -eq $chRes.Characteristics) { continue }
-    foreach ($ch in $chRes.Characteristics) {
-      $props = [int]$ch.CharacteristicProperties
-      if ($null -eq $writeChar -and (($props -band 4) -ne 0 -or ($props -band 8) -ne 0)) {
-        $writeChar = $ch
+  }
+
+  $subscribeServiceList = {
+    param($svcList)
+    foreach ($svc in $svcList) {
+      $chRes = $null
+      try {
+        $chRes = Await-AsyncOp ($svc.GetCharacteristicsAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+      } catch {
+        continue
       }
-      if (($props -band 16) -ne 0 -or ($props -band 32) -ne 0) {
-        $cccd = if (($props -band 32) -ne 0 -and ($props -band 16) -eq 0) {
-          [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Indicate
-        } else {
-          [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Notify
+      if ($null -eq $chRes -or $null -eq $chRes.Characteristics) { continue }
+      foreach ($ch in $chRes.Characteristics) {
+        $props = [int]$ch.CharacteristicProperties
+        if ($null -eq $writeChar -and (($props -band 4) -ne 0 -or ($props -band 8) -ne 0)) {
+          $writeChar = $ch
         }
-        $evtJob = $null
-        try {
-          $evtJob = Register-ObjectEvent -InputObject $ch -EventName 'ValueChanged' -Action {
-            try {
-              $argsVal = $EventArgs.CharacteristicValue
-              $bytes = New-Object byte[] $argsVal.Length
-              $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($argsVal)
-              $reader.ReadBytes($bytes)
-              $b64 = [Convert]::ToBase64String($bytes)
-              $cu = $Event.Sender.Uuid.ToString()
-              [Console]::Out.WriteLine("DATA|" + $cu + "|" + $b64)
-              [Console]::Out.Flush()
-            } catch {}
+        if (($props -band 16) -ne 0 -or ($props -band 32) -ne 0) {
+          $cccd = if (($props -band 32) -ne 0 -and ($props -band 16) -eq 0) {
+            [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Indicate
+          } else {
+            [Windows.Devices.Bluetooth.GenericAttributeProfile.GattClientCharacteristicConfigurationDescriptorValue]::Notify
           }
-          $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
-          if ($st -ne [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success -and -not $script:pairingTried) {
-            $script:pairingTried = $true
-            try {
-              if ($dev.DeviceInformation.Pairing.CanPair -and -not $dev.DeviceInformation.Pairing.IsPaired) {
-                $null = Await-AsyncOp ($dev.DeviceInformation.Pairing.PairAsync()) ([Windows.Devices.Enumeration.DevicePairingResult])
-              }
-            } catch {}
+          $evtJob = $null
+          try {
+            $evtJob = Register-ObjectEvent -InputObject $ch -EventName 'ValueChanged' -Action {
+              try {
+                $argsVal = $EventArgs.CharacteristicValue
+                $bytes = New-Object byte[] $argsVal.Length
+                $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($argsVal)
+                $reader.ReadBytes($bytes)
+                $b64 = [Convert]::ToBase64String($bytes)
+                $cu = $Event.Sender.Uuid.ToString()
+                [Console]::Out.WriteLine("DATA|" + $cu + "|" + $b64)
+                [Console]::Out.Flush()
+              } catch {}
+            }
             $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
+            if ($st -ne [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success -and -not $script:pairingTried) {
+              $script:pairingTried = $true
+              try {
+                if ($dev.DeviceInformation.Pairing.CanPair -and -not $dev.DeviceInformation.Pairing.IsPaired) {
+                  $null = Await-AsyncOp ($dev.DeviceInformation.Pairing.PairAsync()) ([Windows.Devices.Enumeration.DevicePairingResult])
+                }
+              } catch {}
+              $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
+            }
+            if ($st -eq [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
+              $subscribed += $ch.Uuid.ToString()
+            } elseif ($null -ne $evtJob) {
+              Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue
+            }
+          } catch {
+            if ($null -ne $evtJob) { Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue }
           }
-          if ($st -eq [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
-            $subscribed += $ch.Uuid.ToString()
-          } elseif ($null -ne $evtJob) {
-            Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue
-          }
-        } catch {
-          if ($null -ne $evtJob) { Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue }
         }
       }
     }
   }
+
+  & $subscribeServiceList $telemetryServices
+  if ($subscribed.Count -eq 0 -and $fallbackServices.Count -gt 0) {
+    & $subscribeServiceList $fallbackServices
+  }
 }
 
-& $subscribeServiceList $telemetryServices
-if ($subscribed.Count -eq 0 -and $fallbackServices.Count -gt 0) {
-  & $subscribeServiceList $fallbackServices
-}
-
-if ($subscribed.Count -eq 0) {
+if ($subscribed.Count -eq 0 -and -not $advWatcherStarted) {
   if ($null -ne $gattSession) { $gattSession.Dispose() }
-  $dev.Dispose()
+  if ($null -ne $dev) { $dev.Dispose() }
   throw "No GATT notify/indicate characteristics subscribed"
 }
 
 $script:isDisconnected = $false
-$null = Register-ObjectEvent -InputObject $dev -EventName 'ConnectionStatusChanged' -Action {
-  try {
-    if ($null -ne $Event.Sender -and $Event.Sender.ConnectionStatus -eq [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Disconnected) {
-      $script:isDisconnected = $true
-      [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
-      [Console]::Out.Flush()
-    }
-  } catch {}
+if ($null -ne $dev -and -not $advWatcherStarted) {
+  $null = Register-ObjectEvent -InputObject $dev -EventName 'ConnectionStatusChanged' -Action {
+    try {
+      if ($null -ne $Event.Sender -and $Event.Sender.ConnectionStatus -eq [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Disconnected) {
+        $script:isDisconnected = $true
+        [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
+        [Console]::Out.Flush()
+      }
+    } catch {}
+  }
 }
 
-[Console]::Out.WriteLine("READY|" + ($subscribed -join ','))
+$readyLabel = if ($subscribed.Count -gt 0) { $subscribed -join ',' } else { 'adv-0x181b' }
+[Console]::Out.WriteLine("READY|" + $readyLabel)
 [Console]::Out.Flush()
 while (-not $script:isDisconnected) {
   if ([Console]::In.Peek() -ge 0) {
@@ -396,8 +436,9 @@ while (-not $script:isDisconnected) {
     Start-Sleep -Milliseconds 120
   }
 }
+if ($null -ne $advWatcher) { try { $advWatcher.Stop() } catch {} }
 if ($null -ne $gattSession) { $gattSession.Dispose() }
-$dev.Dispose()
+if ($null -ne $dev) { $dev.Dispose() }
 `.trim();
 
 async function listDevices() {
@@ -811,6 +852,7 @@ async function connectDevice(params, emitEvent) {
             ETALON_BT_MAC: safeMac,
             ETALON_BT_ADDR_TYPE:
               addressType === 'random' || addressType === 'public' ? addressType : '',
+            ETALON_EQUIPMENT_TYPE: String(type || ''),
           },
         }
       );

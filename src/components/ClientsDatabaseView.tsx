@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Ruler,
@@ -165,7 +165,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   // Anthropometry + Mi Body Composition Scale 2 Form
   const [anthroDate, setAnthroDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [phase, setPhase] = useState<'before' | 'paired'>('before');
-  const [heightBeforeCm, setHeightBeforeCm] = useState<number>(176.0);
+  const [heightBeforeCm, setHeightBeforeCm] = useState<string>('');
   const [heightAfterCm, setHeightAfterCm] = useState<string>('');
   const [weightKg, setWeightKg] = useState<number>(76.4);
   const [impedanceOhm, setImpedanceOhm] = useState<number>(465);
@@ -232,12 +232,17 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setAnthroNotes('');
     if (activeClient) {
       const last = activeClient.anthropometry[activeClient.anthropometry.length - 1];
-      const h = last?.heightBeforeCm || last?.heightCm || (activeClient.gender === 'female' ? 168 : 179);
-      const w = last?.weightKg || (activeClient.gender === 'female' ? 60.5 : 80.0);
-      const imp = last?.impedanceOhm || (activeClient.gender === 'female' ? 525 : 460);
+      const h =
+        last?.heightBeforeCm && last.heightBeforeCm > 0
+          ? last.heightBeforeCm
+          : last?.heightCm && last.heightCm > 0
+          ? last.heightCm
+          : 0;
+      const w = last?.weightKg || liveSensors.scale.rawWeightKg || 0;
+      const imp = last?.impedanceOhm || liveSensors.scale.rawImpedanceOhm || (activeClient.gender === 'female' ? 525 : 460);
       const age = new Date().getFullYear() - (activeClient.birthYear || 1990);
       const calc = calculateMiScale2Metrics({
-        rawWeightKg: w,
+        rawWeightKg: w > 0 ? w : 70,
         heightCm: h,
         ageYears: age,
         gender: activeClient.gender || 'male',
@@ -247,9 +252,9 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
       });
 
       setPhase('before');
-      setHeightBeforeCm(h);
+      setHeightBeforeCm(h > 0 ? String(h) : '');
       setHeightAfterCm('');
-      setWeightKg(last?.weightKg ?? calc.weightKg);
+      setWeightKg(last?.weightKg ?? (w > 0 ? calc.weightKg : 0));
       setImpedanceOhm(last?.impedanceOhm ?? calc.impedanceOhm);
       setBodyFatPct(last?.bodyFatPct ?? calc.bodyFatPct);
       setMuscleMassKg(last?.muscleMassKg ?? calc.muscleMassKg);
@@ -277,7 +282,13 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setAnthroError('');
     setAnthroDate(rec.date || new Date().toISOString().slice(0, 10));
     setPhase(rec.heightAfterCm ? 'paired' : 'before');
-    setHeightBeforeCm(rec.heightBeforeCm || rec.heightCm || 175);
+    const editH =
+      rec.heightBeforeCm && rec.heightBeforeCm > 0
+        ? rec.heightBeforeCm
+        : rec.heightCm && rec.heightCm > 0
+        ? rec.heightCm
+        : 0;
+    setHeightBeforeCm(editH > 0 ? String(editH) : '');
     setHeightAfterCm(rec.heightAfterCm !== undefined ? String(rec.heightAfterCm) : '');
     setWeightKg(rec.weightKg);
     setImpedanceOhm(rec.impedanceOhm);
@@ -305,9 +316,10 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const handleRecalculateMiScale2 = () => {
     if (!activeClient) return;
     const age = new Date().getFullYear() - (activeClient.birthYear || 1990);
+    const parsedH = Number(heightBeforeCm);
     const calc = calculateMiScale2Metrics({
       rawWeightKg: weightKg,
-      heightCm: heightBeforeCm,
+      heightCm: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : 0,
       ageYears: age,
       gender: activeClient.gender || 'male',
       rawImpedanceOhm: impedanceOhm,
@@ -436,13 +448,23 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     onClientUpdated(updated);
   };
 
+  useEffect(() => {
+    const h =
+      latestAnthro?.heightBeforeCm && latestAnthro.heightBeforeCm > 0
+        ? latestAnthro.heightBeforeCm
+        : latestAnthro?.heightCm && latestAnthro.heightCm > 0
+        ? latestAnthro.heightCm
+        : 0;
+    setDirectHeightCm(h > 0 ? String(h) : '');
+  }, [activeClient?.id, latestAnthro?.heightBeforeCm, latestAnthro?.heightCm]);
+
   const resolvedDirectHeightCm = useMemo(() => {
     const parsed = Number(directHeightCm);
-    if (parsed > 90 && parsed < 240) return parsed;
-    if (latestAnthro?.heightBeforeCm) return latestAnthro.heightBeforeCm;
-    if (latestAnthro?.heightCm) return latestAnthro.heightCm;
-    return activeClient?.gender === 'female' ? 168 : 178;
-  }, [directHeightCm, latestAnthro, activeClient?.gender]);
+    if (Number.isFinite(parsed) && parsed > 90 && parsed < 240) return Number(parsed.toFixed(1));
+    if (latestAnthro?.heightBeforeCm && latestAnthro.heightBeforeCm > 0) return latestAnthro.heightBeforeCm;
+    if (latestAnthro?.heightCm && latestAnthro.heightCm > 0) return latestAnthro.heightCm;
+    return 0;
+  }, [directHeightCm, latestAnthro]);
 
   const liveScaleMetrics = useMemo(() => {
     if (!activeClient || liveSensors.scale.rawWeightKg === null) return null;
@@ -579,13 +601,18 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
             flexibilityScore: latestAnthro?.flexibilityScore ?? 74,
             painIndex: latestAnthro?.painIndex ?? 2,
             calibratedScale: scaleCalibration.calibrated,
-            notes: `Прямой замер BLE Mi Body Composition Scale 2: ${liveScaleMetrics.weightKg} кг, импеданс ${liveScaleMetrics.impedanceOhm} Ω, рост до ${resolvedDirectHeightCm.toFixed(1)} см`,
+            notes:
+              resolvedDirectHeightCm > 0
+                ? `Прямой замер BLE Mi Body Composition Scale 2: ${liveScaleMetrics.weightKg} кг, импеданс ${liveScaleMetrics.impedanceOhm} Ω, рост ${resolvedDirectHeightCm.toFixed(1)} см`
+                : `Прямой замер BLE Mi Body Composition Scale 2: ${liveScaleMetrics.weightKg} кг, импеданс ${liveScaleMetrics.impedanceOhm} Ω`,
           }),
         }
       );
       onAnthropometryAdded(activeClient.id, rec);
       setBleStatusMsg(
-        `Взвешивание (${liveScaleMetrics.weightKg} кг, жир ${liveScaleMetrics.bodyFatPct}%, мышцы ${liveScaleMetrics.muscleMassKg} кг) записано в карту клиента.`
+        liveScaleMetrics.bmi > 0
+          ? `Взвешивание (${liveScaleMetrics.weightKg} кг, жир ${liveScaleMetrics.bodyFatPct}%, мышцы ${liveScaleMetrics.muscleMassKg} кг) записано в карту клиента.`
+          : `Взвешивание (${liveScaleMetrics.weightKg} кг) записано в карту клиента.`
       );
     } catch (err) {
       setBleStatusError(true);
@@ -600,9 +627,10 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const handlePullLiveScaleToModal = () => {
     if (!activeClient || liveSensors.scale.rawWeightKg === null) return;
     const age = new Date().getFullYear() - (activeClient.birthYear || 1990);
+    const parsedH = Number(heightBeforeCm);
     const calc = calculateMiScale2Metrics({
       rawWeightKg: liveSensors.scale.rawWeightKg,
-      heightCm: heightBeforeCm,
+      heightCm: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : 0,
       ageYears: age,
       gender: activeClient.gender || 'male',
       rawImpedanceOhm: liveSensors.scale.rawImpedanceOhm ?? undefined,
@@ -630,20 +658,31 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setAnthroError('');
     setAnthroSaving(true);
     try {
+      const parsedBefore =
+        heightBeforeCm.trim() && Number(heightBeforeCm) > 0
+          ? Number(Number(heightBeforeCm).toFixed(1))
+          : 0;
       const parsedAfter =
-        heightAfterCm.trim() && Number(heightAfterCm) > 0 ? Number(heightAfterCm) : undefined;
-      const hCm = parsedAfter ?? heightBeforeCm;
-      const bmi = Number((weightKg / Math.pow(hCm / 100, 2)).toFixed(1));
+        heightAfterCm.trim() && Number(heightAfterCm) > 0
+          ? Number(Number(heightAfterCm).toFixed(1))
+          : undefined;
+      const hCm = parsedAfter ?? parsedBefore;
+      const bmi =
+        hCm > 0 && weightKg > 0
+          ? Number((weightKg / Math.pow(hCm / 100, 2)).toFixed(1))
+          : 0;
       const defaultNotes =
-        parsedAfter !== undefined
-          ? `Замер до/после + Mi Body Composition Scale 2 (рост ${heightBeforeCm.toFixed(1)} → ${parsedAfter.toFixed(1)} см)`
-          : `Входной замер до тренировки: рост ${heightBeforeCm.toFixed(1)} см · Mi Body Composition Scale 2`;
+        parsedAfter !== undefined && parsedBefore > 0
+          ? `Замер до/после + Mi Body Composition Scale 2 (рост ${parsedBefore.toFixed(1)} → ${parsedAfter.toFixed(1)} см)`
+          : parsedBefore > 0
+          ? `Замер: рост ${parsedBefore.toFixed(1)} см · Mi Body Composition Scale 2`
+          : `Взвешивание Mi Body Composition Scale 2 (${weightKg} кг)`;
 
       const payload = {
         date: anthroDate || new Date().toISOString().slice(0, 10),
         phase: parsedAfter !== undefined ? 'paired' : 'before',
         heightCm: hCm,
-        heightBeforeCm,
+        heightBeforeCm: parsedBefore,
         heightAfterCm: editingAnthroId ? (parsedAfter ?? null) : parsedAfter,
         weightKg,
         bmi,
@@ -750,12 +789,13 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     if (!firstAnthro || !latestAnthro) return null;
     const startH = firstAnthro.heightBeforeCm || firstAnthro.heightCm;
     const currentH = latestAnthro.heightAfterCm ?? latestAnthro.heightBeforeCm ?? latestAnthro.heightCm;
+    if (!startH || startH <= 0 || !currentH || currentH <= 0) return null;
     return Number((currentH - startH).toFixed(1));
   }, [firstAnthro, latestAnthro]);
 
   const modalHeightDelta =
-    heightAfterCm.trim() && Number(heightAfterCm) > 0
-      ? Number((Number(heightAfterCm) - heightBeforeCm).toFixed(1))
+    heightAfterCm.trim() && Number(heightAfterCm) > 0 && Number(heightBeforeCm) > 0
+      ? Number((Number(heightAfterCm) - Number(heightBeforeCm)).toFixed(1))
       : null;
 
   return (
@@ -1089,15 +1129,18 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
 
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 text-xs">
-                    <span className="text-slate-500">Рост (см):</span>
+                    <span className="text-slate-500">
+                      {latestAnthro ? 'Последующие замеры (рост, см):' : 'Первое посещение (рост, см):'}
+                    </span>
                     <input
                       type="number"
                       step="0.1"
                       min={100}
                       max={235}
-                      value={directHeightCm || String(resolvedDirectHeightCm)}
+                      placeholder={latestAnthro ? 'Рост до' : 'Первое посещение'}
+                      value={directHeightCm}
                       onChange={(e) => setDirectHeightCm(e.target.value)}
-                      className="w-20 px-2 py-1 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      className="w-28 px-2 py-1 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </label>
                   {scaleDevice?.connected || liveSensors.scale.streaming || liveSensors.scale.standby ? (
@@ -1202,12 +1245,23 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     <span className="font-bold text-sm text-cyan-700 dark:text-cyan-400">
                       {liveScaleMetrics.weightKg} кг
                     </span>
-                    <span>Жир {liveScaleMetrics.bodyFatPct}%</span>
-                    <span>Мышцы {liveScaleMetrics.muscleMassKg} кг</span>
-                    <span>Вода {liveScaleMetrics.waterPct}%</span>
-                    <span>Висц. {liveScaleMetrics.visceralFatLevel}</span>
-                    <span>BIA {liveScaleMetrics.impedanceOhm} Ω</span>
-                    <span>Оценка {liveScaleMetrics.bodyScore}/100</span>
+                    {liveScaleMetrics.bmi > 0 ? (
+                      <>
+                        <span>Жир {liveScaleMetrics.bodyFatPct}%</span>
+                        <span>Мышцы {liveScaleMetrics.muscleMassKg} кг</span>
+                        <span>Вода {liveScaleMetrics.waterPct}%</span>
+                        <span>Висц. {liveScaleMetrics.visceralFatLevel}</span>
+                        <span>BIA {liveScaleMetrics.impedanceOhm} Ω</span>
+                        <span>Оценка {liveScaleMetrics.bodyScore}/100</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>BIA {liveScaleMetrics.impedanceOhm} Ω</span>
+                        <span className="font-sans text-slate-500">
+                          Укажите рост (первое посещение) для ИМТ и состава тела
+                        </span>
+                      </>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1242,19 +1296,23 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900/80 border border-cyan-100 dark:border-slate-800">
-                      <div className="text-[11px] text-slate-500">Исходный рост (1-й замер)</div>
+                      <div className="text-[11px] text-slate-500">Первое посещение</div>
                       <div className="font-mono text-base font-bold tabular-nums mt-0.5">
-                        {(firstAnthro?.heightBeforeCm || firstAnthro?.heightCm || 0).toFixed(1)} см
+                        {(firstAnthro?.heightBeforeCm || firstAnthro?.heightCm || 0) > 0
+                          ? `${(firstAnthro?.heightBeforeCm || firstAnthro?.heightCm || 0).toFixed(1)} см`
+                          : 'Не указан'}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900/80 border border-cyan-100 dark:border-slate-800">
-                      <div className="text-[11px] text-slate-500">Рост до тренировки</div>
+                      <div className="text-[11px] text-slate-500">Последующие замеры (до)</div>
                       <div className="font-mono text-base font-bold tabular-nums mt-0.5">
-                        {latestAnthro.heightBeforeCm.toFixed(1)} см
+                        {latestAnthro.heightBeforeCm > 0
+                          ? `${latestAnthro.heightBeforeCm.toFixed(1)} см`
+                          : 'Не указан'}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900/80 border border-cyan-100 dark:border-slate-800">
-                      <div className="text-[11px] text-slate-500">Рост после тренировки</div>
+                      <div className="text-[11px] text-slate-500">Последующие замеры (после)</div>
                       <div className="font-mono text-base font-bold tabular-nums mt-0.5 text-cyan-700 dark:text-cyan-400">
                         {latestAnthro.heightAfterCm ? `${latestAnthro.heightAfterCm.toFixed(1)} см` : 'Ожидает замера'}
                       </div>
@@ -1286,10 +1344,10 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                         min={100}
                         max={235}
                         required
-                        placeholder={String((latestAnthro.heightBeforeCm + 0.8).toFixed(1))}
+                        placeholder="Последующие замеры (см)"
                         value={postHeightInput}
                         onChange={(e) => setPostHeightInput(e.target.value)}
-                        className="w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        className="w-40 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                       />
                       <button
                         type="submit"
@@ -1306,7 +1364,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   metrics={latestAnthro}
                   gender={activeClient.gender || 'male'}
                   ageYears={new Date().getFullYear() - (activeClient.birthYear || 1990)}
-                  heightCm={latestAnthro.heightAfterCm ?? latestAnthro.heightBeforeCm ?? latestAnthro.heightCm ?? 175}
+                  heightCm={latestAnthro.heightAfterCm ?? latestAnthro.heightBeforeCm ?? latestAnthro.heightCm ?? 0}
                 />
 
                 {/* B05 + Functional Indices */}
@@ -1367,8 +1425,11 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                               <tr key={a.id}>
                                 <td className="py-1.5 pr-3">{a.date}</td>
                                 <td className="py-1.5 pr-3">
-                                  {a.heightBeforeCm.toFixed(1)}
-                                  {a.heightAfterCm ? ` → ${a.heightAfterCm.toFixed(1)}` : ''} см
+                                  {a.heightBeforeCm > 0
+                                    ? `${a.heightBeforeCm.toFixed(1)}${a.heightAfterCm ? ` → ${a.heightAfterCm.toFixed(1)}` : ''} см`
+                                    : a.heightAfterCm
+                                    ? `${a.heightAfterCm.toFixed(1)} см`
+                                    : '—'}
                                   {typeof a.heightDeltaCm === 'number' && (
                                     <span className="ml-1.5 text-emerald-600 dark:text-emerald-400">
                                       ({a.heightDeltaCm >= 0 ? '+' : ''}
@@ -1931,7 +1992,6 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                       type="button"
                       onClick={() => {
                         setPhase('paired');
-                        if (!heightAfterCm) setHeightAfterCm(String((heightBeforeCm + 0.9).toFixed(1)));
                       }}
                       className={`px-2.5 py-0.5 rounded font-medium cursor-pointer ${
                         phase === 'paired' ? 'bg-slate-900 dark:bg-cyan-600 text-white' : 'text-slate-500'
@@ -1954,12 +2014,17 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium mb-1">Рост до тренировки (см)</label>
+                    <label className="block text-[11px] font-medium mb-1">
+                      {!activeClient?.anthropometry.length && !editingAnthroId
+                        ? 'Первое посещение (рост, см)'
+                        : 'Последующие замеры (рост до, см)'}
+                    </label>
                     <input
                       type="number"
                       step="0.1"
+                      placeholder={!activeClient?.anthropometry.length && !editingAnthroId ? 'Первое посещение' : 'Рост до'}
                       value={heightBeforeCm}
-                      onChange={(e) => setHeightBeforeCm(Number(e.target.value))}
+                      onChange={(e) => setHeightBeforeCm(e.target.value)}
                       className="w-full px-2.5 py-1.5 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>

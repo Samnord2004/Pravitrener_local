@@ -290,7 +290,12 @@ export function getDb(): StudioDatabase {
             if (typeof a.muscleMassKg === 'number' && typeof a.heightBeforeCm === 'number') {
               return a;
             }
-            const hBefore = a.heightBeforeCm || a.heightCm || 175;
+            const hBefore =
+              a.heightBeforeCm && a.heightBeforeCm > 0
+                ? a.heightBeforeCm
+                : a.heightCm && a.heightCm > 0
+                ? a.heightCm
+                : 0;
             const computed = calculateMiScale2Metrics({
               rawWeightKg: a.weightKg || 75,
               heightCm: hBefore,
@@ -304,7 +309,7 @@ export function getDb(): StudioDatabase {
               heightCm: a.heightCm || hBefore,
               heightBeforeCm: hBefore,
               heightDeltaCm:
-                typeof a.heightAfterCm === 'number'
+                typeof a.heightAfterCm === 'number' && hBefore > 0
                   ? Number((a.heightAfterCm - hBefore).toFixed(1))
                   : a.heightDeltaCm,
               calibratedScale: a.calibratedScale ?? true,

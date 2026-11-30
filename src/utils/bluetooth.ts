@@ -329,7 +329,11 @@ async function startNotificationsWithRetry(ch: GattCharacteristicLike, attempts 
   throw lastErr;
 }
 
-async function connectGattWithRetry(device: BluetoothDeviceLike, maxAttempts = 3): Promise<GattServerLike> {
+async function connectGattWithRetry(
+  device: BluetoothDeviceLike,
+  maxAttempts = 3,
+  type?: EquipmentType
+): Promise<GattServerLike> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
@@ -338,8 +342,9 @@ async function connectGattWithRetry(device: BluetoothDeviceLike, maxAttempts = 3
         await new Promise((r) => setTimeout(r, 250));
       }
       const server = await device.gatt!.connect();
-      // Keep settle short so fast-sleeping BP cuffs don't close GATT before CCCD subscription
-      await new Promise((r) => setTimeout(r, attempt === 1 ? 120 : 400));
+      // Keep settle short for fast-sleeping BP cuffs, allow slightly longer settle for Mi Scale 2
+      const firstSettleMs = type === 'bp_b05' ? 120 : type === 'xiaomi_scale' ? 280 : 180;
+      await new Promise((r) => setTimeout(r, attempt === 1 ? firstSettleMs : 400));
       return server;
     } catch (err) {
       lastErr = err;
@@ -999,7 +1004,7 @@ export async function connectRealBleDeviceStream(params: {
         const candidate = byId || byName;
         if (candidate?.gatt) {
           try {
-            await connectGattWithRetry(candidate, 1);
+            await connectGattWithRetry(candidate, 1, params.type);
             device = candidate;
           } catch {
             if (params.silentOnly) {
@@ -1093,11 +1098,28 @@ export async function connectRealBleDeviceStream(params: {
       };
     }
 
-    let server = await connectGattWithRetry(device, 3);
-    const discoveredServices = await inspectDiscoveredServices(server, 2);
+    const isEpisodicBle = params.type === 'bp_b05' || params.type === 'xiaomi_scale';
+    let server: GattServerLike | null = null;
+    let discoveredServices: string[] = [];
+    let initialConnectInStandby = false;
+    try {
+      server = await connectGattWithRetry(device, 3, params.type);
+      discoveredServices = await inspectDiscoveredServices(server, 2);
+    } catch (connErr) {
+      if (
+        isEpisodicBle &&
+        !params.silentOnly &&
+        (isTransientGattDisconnectError(connErr) ||
+          (params.type === 'xiaomi_scale' && typeof device.watchAdvertisements === 'function'))
+      ) {
+        initialConnectInStandby = true;
+      } else {
+        throw connErr;
+      }
+    }
+
     let batteryPct: number | undefined;
     const deviceName = device.name || 'BLE-устройство';
-    const isEpisodicBle = params.type === 'bp_b05' || params.type === 'xiaomi_scale';
 
     const subscriptionCleanups: (() => void)[] = [];
     const permanentCleanups: (() => void)[] = [];
@@ -1106,6 +1128,59 @@ export async function connectRealBleDeviceStream(params: {
     let setupComplete = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnecting = false;
+    let scaleAdvArmed = false;
+    let lastScaleAdvAt = 0;
+
+    const isMiScaleWeightRemovedFrame = (dv: DataView) =>
+      dv.byteLength >= 13 && (dv.getUint8(1) & 0x80) !== 0;
+
+    const emitMiScaleData = (dv: DataView, channelLabel: string) => {
+      if (isMiScaleWeightRemovedFrame(dv)) return;
+      const parsed = parseMiScale2Packet(dv);
+      if (parsed) {
+        lastScaleAdvAt = Date.now();
+        params.onPacket({
+          type: 'xiaomi_scale',
+          source: 'web_bluetooth',
+          timestamp: new Date().toISOString(),
+          deviceName,
+          batteryPct,
+          weightKg: parsed.weightKg,
+          impedanceOhm: parsed.impedanceOhm,
+          stabilized: parsed.stabilized,
+        });
+      } else {
+        params.onProgress?.(`Сырой пакет весов (${channelLabel}): ${formatDataViewHex(dv)}`);
+      }
+    };
+
+    const emitWeight181dData = (dv: DataView) => {
+      if (dv.byteLength < 3) return;
+      if (dv.byteLength >= 13) {
+        if (isMiScaleWeightRemovedFrame(dv)) return;
+        const miParsed = parseMiScale2Packet(dv);
+        if (miParsed) {
+          emitMiScaleData(dv, '0x181D/0x2A9D');
+          return;
+        }
+      }
+      const flags = dv.getUint8(0);
+      const rawW = dv.getUint16(1, true);
+      const isImperial = (flags & 0x01) !== 0;
+      const weightKg = Number((isImperial ? rawW * 0.01 * 0.453592 : rawW * 0.005).toFixed(2));
+      if (weightKg >= 2 && weightKg <= 350) {
+        lastScaleAdvAt = Date.now();
+        params.onPacket({
+          type: 'xiaomi_scale',
+          source: 'web_bluetooth',
+          timestamp: new Date().toISOString(),
+          deviceName,
+          batteryPct,
+          weightKg,
+          stabilized: true,
+        });
+      }
+    };
 
     const clearSubscriptions = () => {
       while (subscriptionCleanups.length > 0) {
@@ -1165,25 +1240,7 @@ export async function connectRealBleDeviceStream(params: {
           hrChar.stopNotifications?.().catch(() => undefined);
         });
       } else if (params.type === 'xiaomi_scale') {
-        let boundCount = 0;
-
-        const emitMiScaleData = (dv: DataView, channelLabel: string) => {
-          const parsed = parseMiScale2Packet(dv);
-          if (parsed) {
-            params.onPacket({
-              type: 'xiaomi_scale',
-              source: 'web_bluetooth',
-              timestamp: new Date().toISOString(),
-              deviceName,
-              batteryPct,
-              weightKg: parsed.weightKg,
-              impedanceOhm: parsed.impedanceOhm,
-              stabilized: parsed.stabilized,
-            });
-          } else {
-            params.onProgress?.(`Сырой пакет весов (${channelLabel}): ${formatDataViewHex(dv)}`);
-          }
-        };
+        let boundCount = scaleAdvArmed ? 1 : 0;
 
         try {
           const svc = await srv.getPrimaryService(0x181b);
@@ -1235,7 +1292,7 @@ export async function connectRealBleDeviceStream(params: {
             }
           }
         } catch {
-          // 0x181B GATT missing; try 0x181D & advertisements below
+          // 0x181B GATT missing; try 0x181D & advertisements
         }
 
         try {
@@ -1243,29 +1300,7 @@ export async function connectRealBleDeviceStream(params: {
           const char = await svc.getCharacteristic(0x2a9d);
           const onNotify = (ev: { target: { value?: DataView } }) => {
             const dv = ev.target?.value;
-            if (!dv || dv.byteLength < 3) return;
-            if (dv.byteLength >= 13) {
-              const miParsed = parseMiScale2Packet(dv);
-              if (miParsed) {
-                emitMiScaleData(dv, '0x181D/0x2A9D');
-                return;
-              }
-            }
-            const flags = dv.getUint8(0);
-            const rawW = dv.getUint16(1, true);
-            const isImperial = (flags & 0x01) !== 0;
-            const weightKg = Number((isImperial ? rawW * 0.01 * 0.453592 : rawW * 0.005).toFixed(2));
-            if (weightKg >= 2) {
-              params.onPacket({
-                type: 'xiaomi_scale',
-                source: 'web_bluetooth',
-                timestamp: new Date().toISOString(),
-                deviceName,
-                batteryPct,
-                weightKg,
-                stabilized: true,
-              });
-            }
+            if (dv) emitWeight181dData(dv);
           };
           char.addEventListener('characteristicvaluechanged', onNotify);
           await startNotificationsWithRetry(char, 3);
@@ -1349,29 +1384,6 @@ export async function connectRealBleDeviceStream(params: {
           }
         } catch {
           // OKOK service optional
-        }
-
-        if (typeof device.watchAdvertisements === 'function') {
-          try {
-            const onAdv = (ev?: BluetoothAdvertisingEventLike) => {
-              const sd = ev?.serviceData;
-              if (!sd) return;
-              for (const [key, dv] of sd.entries()) {
-                const keyStr = String(key).toLowerCase();
-                if (keyStr.includes('181b') || key === 0x181b) {
-                  emitMiScaleData(dv, 'ADV-0x181B');
-                }
-              }
-            };
-            device.addEventListener?.('advertisementreceived', onAdv);
-            await device.watchAdvertisements();
-            subscriptionCleanups.push(() => {
-              device.removeEventListener?.('advertisementreceived', onAdv);
-            });
-            boundCount += 1;
-          } catch {
-            // watchAdvertisements may be disabled by browser flags; GATT still works
-          }
         }
 
         if (boundCount === 0) {
@@ -1489,21 +1501,27 @@ export async function connectRealBleDeviceStream(params: {
 
     const tryReconnectOnce = async (): Promise<boolean> => {
       if (manualDisconnect || reconnecting || !device.gatt) return false;
+      if (params.type === 'xiaomi_scale' && Date.now() - lastScaleAdvAt < 10000) {
+        return false;
+      }
       reconnecting = true;
       reconnectAttempt += 1;
-      params.onReconnecting?.(
-        reconnectAttempt,
-        `Попытка переподключения (${deviceName}) #${reconnectAttempt}...`
-      );
+      if (!(params.type === 'xiaomi_scale' && scaleAdvArmed)) {
+        params.onReconnecting?.(
+          reconnectAttempt,
+          `Попытка переподключения (${deviceName}) #${reconnectAttempt}...`
+        );
+      }
       try {
         if (device.gatt.connected && subscriptionCleanups.length > 0) {
           reconnectAttempt = 0;
           return true;
         }
-        if (!device.gatt.connected) {
+        if (!device.gatt.connected || !server) {
           server = await device.gatt.connect();
-          await new Promise((r) => setTimeout(r, 150));
+          await new Promise((r) => setTimeout(r, params.type === 'xiaomi_scale' ? 240 : 150));
         }
+        if (!server) return false;
         const svcs =
           discoveredServices.length > 0
             ? discoveredServices
@@ -1517,7 +1535,7 @@ export async function connectRealBleDeviceStream(params: {
         );
         return true;
       } catch {
-        if (!manualDisconnect && isEpisodicBle) {
+        if (!manualDisconnect && isEpisodicBle && Date.now() - lastScaleAdvAt > 10000) {
           params.onStandby?.(
             params.type === 'bp_b05'
               ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
@@ -1533,25 +1551,50 @@ export async function connectRealBleDeviceStream(params: {
     const scheduleStandbyReconnect = () => {
       if (manualDisconnect || !isEpisodicBle) return;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      const delayMs = params.type === 'xiaomi_scale' && scaleAdvArmed ? 5500 : 2200;
       reconnectTimer = setTimeout(async () => {
         if (manualDisconnect) return;
         const ok = await tryReconnectOnce();
         if (!ok && !manualDisconnect && !(device.gatt?.connected && subscriptionCleanups.length > 0)) {
           scheduleStandbyReconnect();
         }
-      }, 2200);
+      }, delayMs);
     };
 
     if (isEpisodicBle && typeof device.watchAdvertisements === 'function') {
-      const onWakeAdv = () => {
-        if (!manualDisconnect && !(device.gatt?.connected && subscriptionCleanups.length > 0) && !reconnecting) {
+      const onAdv = (ev?: BluetoothAdvertisingEventLike) => {
+        if (manualDisconnect) return;
+        let parsedAdvPayload = false;
+        if (params.type === 'xiaomi_scale' && ev?.serviceData) {
+          for (const [key, dv] of ev.serviceData.entries()) {
+            const keyStr = String(key).toLowerCase();
+            if (keyStr.includes('181b') || key === 0x181b) {
+              emitMiScaleData(dv, 'ADV-0x181B');
+              parsedAdvPayload = true;
+            } else if (keyStr.includes('181d') || key === 0x181d) {
+              emitWeight181dData(dv);
+              parsedAdvPayload = true;
+            }
+          }
+        }
+        if (
+          !parsedAdvPayload &&
+          !(params.type === 'xiaomi_scale' && Date.now() - lastScaleAdvAt < 10000) &&
+          !(device.gatt?.connected && subscriptionCleanups.length > 0) &&
+          !reconnecting
+        ) {
           void tryReconnectOnce();
         }
       };
-      device.addEventListener?.('advertisementreceived', onWakeAdv);
-      device.watchAdvertisements().catch(() => undefined);
+      device.addEventListener?.('advertisementreceived', onAdv);
+      try {
+        await device.watchAdvertisements();
+        scaleAdvArmed = params.type === 'xiaomi_scale';
+      } catch {
+        // watchAdvertisements may be blocked by browser flags; GATT still handles reconnection
+      }
       permanentCleanups.push(() => {
-        device.removeEventListener?.('advertisementreceived', onWakeAdv);
+        device.removeEventListener?.('advertisementreceived', onAdv);
       });
     }
 
@@ -1559,11 +1602,13 @@ export async function connectRealBleDeviceStream(params: {
       if (manualDisconnect || !setupComplete) return;
       clearSubscriptions();
       if (isEpisodicBle) {
-        const standbyText =
-          params.type === 'bp_b05'
-            ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
-            : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`;
-        params.onStandby?.(standbyText);
+        if (!(params.type === 'xiaomi_scale' && Date.now() - lastScaleAdvAt < 10000)) {
+          const standbyText =
+            params.type === 'bp_b05'
+              ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`;
+          params.onStandby?.(standbyText);
+        }
         scheduleStandbyReconnect();
       } else {
         params.onDisconnect('BLE-соединение разорвано устройством.');
@@ -1574,21 +1619,23 @@ export async function connectRealBleDeviceStream(params: {
       device.removeEventListener?.('gattserverdisconnected', onGattDisconnected);
     });
 
-    let startedInStandby = false;
-    try {
-      await bindChannelsForServer(server, discoveredServices);
-    } catch (bindErr) {
-      if (isEpisodicBle && isTransientGattDisconnectError(bindErr)) {
-        // BP cuff / smart scale often sleeps within 1-3s right after initial handshake; keep armed in standby
-        startedInStandby = true;
-      } else {
-        permanentCleanups.forEach((fn) => fn());
-        throw bindErr;
+    let startedInStandby = initialConnectInStandby;
+    if (!startedInStandby && server) {
+      try {
+        await bindChannelsForServer(server, discoveredServices);
+      } catch (bindErr) {
+        if (isEpisodicBle && isTransientGattDisconnectError(bindErr)) {
+          // BP cuff / smart scale often sleeps within 1-3s right after initial handshake; keep armed in standby
+          startedInStandby = true;
+        } else {
+          permanentCleanups.forEach((fn) => fn());
+          throw bindErr;
+        }
       }
     }
 
     setupComplete = true;
-    if (!startedInStandby && server.connected !== false) {
+    if (!startedInStandby && server && server.connected !== false) {
       batteryPct = await tryReadBatteryLevel(server);
     }
     const svcSuffix = discoveredServices.length > 0 ? ` [${discoveredServices.join(', ')}]` : '';
@@ -1611,7 +1658,9 @@ export async function connectRealBleDeviceStream(params: {
         batteryPct,
         discoveredServices,
         message: startedInStandby
-          ? `Подключено (${deviceName})${svcSuffix} — переведён в режим ожидания замера (нажмите START / MEM).`
+          ? params.type === 'bp_b05'
+            ? `Подключено (${deviceName})${svcSuffix} — переведён в режим ожидания замера (нажмите START / MEM).`
+            : `Подключено (${deviceName})${svcSuffix} — весы переведены в режим ожидания (встаньте на платформу).`
           : `Подключено по Web Bluetooth: ${deviceName}${batteryPct !== undefined ? ` (заряд ${batteryPct}%)` : ''}${svcSuffix}. Ожидание данных с датчика...`,
       },
       handle: {
@@ -1960,6 +2009,9 @@ export function decodeNativeBluetoothPayload(params: {
   }
 
   if (type === 'xiaomi_scale' && dv) {
+    if (dv.byteLength >= 13 && (dv.getUint8(1) & 0x80) !== 0) {
+      return;
+    }
     const parsed = parseMiScale2Packet(dv);
     if (parsed) {
       onPacket({
@@ -1971,6 +2023,23 @@ export function decodeNativeBluetoothPayload(params: {
         impedanceOhm: parsed.impedanceOhm,
         stabilized: parsed.stabilized,
       });
+    } else if (dv.byteLength >= 3 && dv.byteLength < 10) {
+      const flags = dv.getUint8(0);
+      const rawW = dv.getUint16(1, true);
+      const isImperial = (flags & 0x01) !== 0;
+      const weightKg = Number((isImperial ? rawW * 0.01 * 0.453592 : rawW * 0.005).toFixed(2));
+      if (weightKg >= 2 && weightKg <= 350) {
+        onPacket({
+          type: 'xiaomi_scale',
+          source: 'native_bluetooth',
+          timestamp: ts,
+          deviceName,
+          weightKg,
+          stabilized: true,
+        });
+        return;
+      }
+      onProgress?.(`Сырой пакет весов (${serviceUuid || charUuid || 'BLE'}): ${formatDataViewHex(dv)}`);
     } else {
       onProgress?.(`Сырой пакет весов (${serviceUuid || charUuid || 'BLE'}): ${formatDataViewHex(dv)}`);
     }
@@ -2466,7 +2535,7 @@ export async function connectNativeBluetoothStream(params: {
         if (!ok && !manualDisconnect) {
           scheduleDesktopStandbyReconnect();
         }
-      }, 2800);
+      }, params.type === 'xiaomi_scale' ? 5000 : 2800);
     };
 
     const unsub = deskBt.onEvent((ev) => {

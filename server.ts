@@ -3128,13 +3128,17 @@ async function startServer() {
     const scaleDev = db.equipment.find((d) => d.type === 'xiaomi_scale');
     const ageYears = new Date().getFullYear() - (client.birthYear || 1990);
 
-    const heightBeforeCm = Number((Number(body.heightBeforeCm ?? body.heightCm) || 175).toFixed(1));
+    const rawHBefore = Number(body.heightBeforeCm ?? body.heightCm);
+    const heightBeforeCm =
+      Number.isFinite(rawHBefore) && rawHBefore > 0 ? Number(rawHBefore.toFixed(1)) : 0;
     const heightAfterCm =
       body.heightAfterCm !== undefined && body.heightAfterCm !== null && Number(body.heightAfterCm) > 0
         ? Number(Number(body.heightAfterCm).toFixed(1))
         : undefined;
     const heightDeltaCm =
-      heightAfterCm !== undefined ? Number((heightAfterCm - heightBeforeCm).toFixed(1)) : undefined;
+      heightAfterCm !== undefined && heightBeforeCm > 0
+        ? Number((heightAfterCm - heightBeforeCm).toFixed(1))
+        : undefined;
     const heightCm = heightAfterCm ?? heightBeforeCm;
 
     const computed = calculateMiScale2Metrics({
@@ -3213,12 +3217,18 @@ async function startServer() {
         rec.phase = body.phase === 'after' ? 'after' : 'before';
       } else if (Number.isFinite(Number(body.heightAfterCm)) && Number(body.heightAfterCm) > 0) {
         rec.heightAfterCm = Number(Number(body.heightAfterCm).toFixed(1));
-        rec.heightDeltaCm = Number((rec.heightAfterCm - rec.heightBeforeCm).toFixed(1));
+        rec.heightDeltaCm =
+          rec.heightBeforeCm > 0
+            ? Number((rec.heightAfterCm - rec.heightBeforeCm).toFixed(1))
+            : undefined;
         rec.heightCm = rec.heightAfterCm;
         rec.phase = 'paired';
       }
     } else if (rec.heightAfterCm !== undefined) {
-      rec.heightDeltaCm = Number((rec.heightAfterCm - rec.heightBeforeCm).toFixed(1));
+      rec.heightDeltaCm =
+        rec.heightBeforeCm > 0
+          ? Number((rec.heightAfterCm - rec.heightBeforeCm).toFixed(1))
+          : undefined;
       rec.heightCm = rec.heightAfterCm;
     } else {
       rec.heightCm = rec.heightBeforeCm;
@@ -3886,12 +3896,17 @@ async function startServer() {
       const hBefore =
         sessionRecord.heightBeforeCm && sessionRecord.heightBeforeCm > 100
           ? Number(sessionRecord.heightBeforeCm.toFixed(1))
-          : latest?.heightBeforeCm || latest?.heightCm || 175;
+          : latest?.heightBeforeCm && latest.heightBeforeCm > 0
+          ? latest.heightBeforeCm
+          : latest?.heightCm && latest.heightCm > 0
+          ? latest.heightCm
+          : 0;
       const hAfter =
         sessionRecord.heightAfterCm && sessionRecord.heightAfterCm > 100
           ? Number(sessionRecord.heightAfterCm.toFixed(1))
           : undefined;
-      const hDelta = hAfter !== undefined ? Number((hAfter - hBefore).toFixed(1)) : undefined;
+      const hDelta =
+        hAfter !== undefined && hBefore > 0 ? Number((hAfter - hBefore).toFixed(1)) : undefined;
       const bpSource = (sessionRecord.bpAfter || sessionRecord.bpBefore || '').trim();
       const bpMatch = bpSource.match(/(\d{2,3})\s*\/\s*(\d{2,3})/);
       const measuredBpSys = bpMatch ? Number(bpMatch[1]) : undefined;

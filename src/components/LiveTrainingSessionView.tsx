@@ -3286,12 +3286,18 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
             <div>
               <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                Рост до (см)
+                {activeClient && activeClient.anthropometry.length === 0
+                  ? 'Первое посещение (см)'
+                  : 'Последующие замеры (до, см)'}
               </label>
               <input
                 type="number"
                 step="0.1"
-                placeholder="Замер до"
+                placeholder={
+                  activeClient && activeClient.anthropometry.length === 0
+                    ? 'Первое посещение'
+                    : 'Замер до'
+                }
                 value={heightBeforeCm}
                 onChange={(e) => setHeightBeforeCm(e.target.value)}
                 className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
@@ -3299,7 +3305,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             </div>
             <div>
               <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                Рост после
+                Последующие (после)
                 {Number(heightBeforeCm) > 0 && Number(heightAfterCm) > 0 && (
                   <span className="ml-1 font-mono text-emerald-600 dark:text-emerald-400">
                     ({Number(heightAfterCm) - Number(heightBeforeCm) >= 0 ? '+' : ''}
@@ -3310,7 +3316,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
               <input
                 type="number"
                 step="0.1"
-                placeholder="После"
+                placeholder="Замер после"
                 value={heightAfterCm}
                 onChange={(e) => setHeightAfterCm(e.target.value)}
                 className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
