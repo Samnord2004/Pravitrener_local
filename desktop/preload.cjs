@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('praviloDesktop', {
   checkGithubRelease: (githubRepo) => ipcRenderer.invoke('desktop:check-github-release', githubRepo),
   downloadInstaller: (payload) => ipcRenderer.invoke('desktop:download-installer', payload),
   openGithubUrl: (url) => ipcRenderer.invoke('desktop:open-github-url', url),
+  openMyoBlueWindow: () => ipcRenderer.invoke('desktop:open-myoblue-window'),
   bluetooth: {
     listDevices: () => ipcRenderer.invoke('desktop:bt-list'),
     connect: (params) => ipcRenderer.invoke('desktop:bt-connect', params),

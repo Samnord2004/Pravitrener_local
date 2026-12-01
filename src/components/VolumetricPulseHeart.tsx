@@ -8,6 +8,8 @@ interface VolumetricPulseHeartProps {
   overlay?: boolean;
   minBpm?: number;
   maxBpm?: number;
+  exerciseMinBpm?: number;
+  exerciseMaxBpm?: number;
 }
 
 export const VolumetricPulseHeart: React.FC<VolumetricPulseHeartProps> = ({
@@ -18,6 +20,8 @@ export const VolumetricPulseHeart: React.FC<VolumetricPulseHeartProps> = ({
   overlay = false,
   minBpm,
   maxBpm,
+  exerciseMinBpm,
+  exerciseMaxBpm,
 }) => {
   const safeBpm = Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : 0;
   const beating = safeBpm > 0;
@@ -148,13 +152,22 @@ export const VolumetricPulseHeart: React.FC<VolumetricPulseHeartProps> = ({
             Пульс —
           </div>
         )}
-        {beating && (minBpm || maxBpm) && (
+        {(beating || exerciseMinBpm || exerciseMaxBpm || minBpm || maxBpm) && (
           <div
-            className={`text-[9px] font-mono tabular-nums mt-0.5 whitespace-nowrap ${
+            className={`text-[9px] font-mono tabular-nums mt-0.5 space-y-0.5 whitespace-nowrap ${
               overlay ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            мин {minBpm ?? safeBpm} · макс {maxBpm ?? safeBpm}
+            {(exerciseMinBpm || exerciseMaxBpm) && (
+              <div>
+                Упр: {exerciseMinBpm ?? safeBpm}–{exerciseMaxBpm ?? safeBpm}
+              </div>
+            )}
+            {(minBpm || maxBpm) && (
+              <div>
+                Сез: {minBpm ?? safeBpm}–{maxBpm ?? safeBpm}
+              </div>
+            )}
           </div>
         )}
       </div>

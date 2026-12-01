@@ -254,7 +254,8 @@ export function exportSessionReportPdf(report: PdfSessionReportInput): void {
       ];
 
   exercisesList.slice(0, 6).forEach((ex, idx) => {
-    const hasFeedback = Boolean(ex.clientFeeling || ex.trainerNote);
+    const hasHr = ex.minHrBpm !== undefined && ex.maxHrBpm !== undefined;
+    const hasFeedback = Boolean(ex.clientFeeling || ex.trainerNote || hasHr);
     const rowH = hasFeedback ? 72 : 48;
     ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
     ctx.fillRect(64, y, chartW, rowH);
@@ -292,6 +293,7 @@ export function exportSessionReportPdf(report: PdfSessionReportInput): void {
       ctx.fillStyle = '#475569';
       ctx.font = '400 14px "DM Sans", sans-serif';
       const feedbackLine = [
+        hasHr ? `Пульс: ${ex.minHrBpm}–${ex.maxHrBpm} уд/м` : '',
         ex.clientFeeling ? `Ощущения: ${ex.clientFeeling}` : '',
         ex.trainerNote ? `Заметка: ${ex.trainerNote}` : '',
       ]

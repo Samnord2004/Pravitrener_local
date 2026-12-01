@@ -1,4 +1,46 @@
-import type { ExerciseType, ServiceCategory } from '../types';
+import type {
+  ExerciseLimbAngleMatrix,
+  ExerciseLimbKey,
+  ExerciseType,
+  ServiceCategory,
+} from '../types';
+
+export const EXERCISE_LIMB_ROWS: { key: ExerciseLimbKey; label: string; short: string }[] = [
+  { key: 'ln', label: 'Левая нога (ЛН)', short: 'ЛН' },
+  { key: 'pn', label: 'Правая нога (ПН)', short: 'ПН' },
+  { key: 'lr', label: 'Левая рука (ЛР)', short: 'ЛР' },
+  { key: 'pr', label: 'Правая рука (ПР)', short: 'ПР' },
+  { key: 'sh', label: 'Шея (Ш)', short: 'Ш' },
+];
+
+export function createDefaultLimbMatrix(): ExerciseLimbAngleMatrix {
+  return {
+    ln: { stand: 1, angle: 0 },
+    pn: { stand: 1, angle: 0 },
+    lr: { stand: 1, angle: 0 },
+    pr: { stand: 1, angle: 0 },
+    sh: { stand: 1, angle: 0 },
+  };
+}
+
+export function normalizeLimbMatrix(
+  raw?: Partial<ExerciseLimbAngleMatrix> | null
+): ExerciseLimbAngleMatrix {
+  const base = createDefaultLimbMatrix();
+  if (!raw) return base;
+  for (const row of EXERCISE_LIMB_ROWS) {
+    const item = raw[row.key];
+    if (item && typeof item === 'object') {
+      const s = Math.round(Number(item.stand));
+      const a = Math.round(Number(item.angle));
+      base[row.key] = {
+        stand: Number.isFinite(s) ? Math.max(1, Math.min(7, s)) : 1,
+        angle: Number.isFinite(a) ? Math.max(0, Math.min(6, a)) : 0,
+      };
+    }
+  }
+  return base;
+}
 
 export const SERVICE_CATEGORY_OPTIONS: {
   id: ServiceCategory;

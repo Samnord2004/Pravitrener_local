@@ -21,10 +21,12 @@ import {
   connectHardwareWebSocketBridge,
   connectNativeBluetoothStream,
   connectRealBleDeviceStream,
+  nativeMyoDecoder,
   type ActiveHardwareHandle,
   type BleBpMeasurementResult,
   type BlePairResult,
 } from './bluetooth';
+import { myoBlueRuntime } from './myoblueEngine';
 
 export type HardwareConnectionState =
   | 'connected'
@@ -73,6 +75,10 @@ export interface LiveSensorsSnapshot {
     rawCh2Mv: number;
     ch1Mv: number;
     ch2Mv: number;
+    batteryV?: number;
+    batteryPct?: number;
+    contractionsCh1?: number;
+    contractionsCh2?: number;
     lastPacketAt?: string;
     source?: string;
   };
@@ -130,9 +136,18 @@ function notifyListeners() {
   listeners.forEach((fn) => fn(copy));
 }
 
+let lastSyncedMyoConfigJson = '';
+
 export function syncHardwareDeviceRegistry(equipment: EquipmentDevice[]) {
   equipment.forEach((dev) => {
     deviceRegistry.set(dev.type, dev);
+    if (dev.type === 'myoblue_emg' && dev.hardwareConfig?.myoblueConfig) {
+      const json = JSON.stringify(dev.hardwareConfig.myoblueConfig);
+      if (json !== lastSyncedMyoConfigJson) {
+        lastSyncedMyoConfigJson = json;
+        myoBlueRuntime.updateConfig(dev.hardwareConfig.myoblueConfig, false);
+      }
+    }
   });
 }
 
@@ -328,9 +343,15 @@ export function ingestHardwarePacket(
     };
     readingText = `ЛР ${cal.lh} · ПР ${cal.rh} · ЛН ${cal.lf} · ПН ${cal.rf} кг`;
   } else if (packet.type === 'myoblue_emg') {
-    const r1 = Number(packet.emgCh1Mv ?? 0);
-    const r2 = Number(packet.emgCh2Mv ?? 0);
-    const cal = applyCalibratedMyo(r1, r2, dev);
+    const processed = myoBlueRuntime.ingestPacket(packet);
+    const r1 = packet.emgCh1Mv !== undefined ? Number(packet.emgCh1Mv) : processed.ch1Mv;
+    const r2 = packet.emgCh2Mv !== undefined ? Number(packet.emgCh2Mv) : processed.ch2Mv;
+    const cal = applyCalibratedMyo(processed.ch1Mv, processed.ch2Mv, dev);
+    const rtSnap = myoBlueRuntime.getSnapshot();
+    const battV = rtSnap.channels[0]?.batteryV || packet.myoblueBatteryV;
+    const battPct = processed.batteryPct ?? packet.batteryPct;
+    const c1 = rtSnap.channels[0]?.contractionCount ?? 0;
+    const c2 = rtSnap.channels[1]?.contractionCount ?? 0;
     snapshot.myoblue = {
       ...snapshot.myoblue,
       streaming: true,
@@ -341,10 +362,16 @@ export function ingestHardwarePacket(
       rawCh1Mv: r1,
       rawCh2Mv: r2,
       ...cal,
+      ...(battV !== undefined ? { batteryV: battV } : {}),
+      ...(battPct !== undefined ? { batteryPct: battPct } : {}),
+      contractionsCh1: c1,
+      contractionsCh2: c2,
       lastPacketAt: nowStr,
       source: packet.source,
     };
-    readingText = `CH1: ${cal.ch1Mv.toFixed(2)} мВ · CH2: ${cal.ch2Mv.toFixed(2)} мВ`;
+    readingText = `CH1: ${cal.ch1Mv.toFixed(2)} мВ · CH2: ${cal.ch2Mv.toFixed(2)} мВ${
+      battV ? ` · ${battV.toFixed(2)} В` : ''
+    }`;
   } else if (packet.type === 'wahoo_tickr') {
     const hr = Math.round(Number(packet.heartRateBpm ?? 0));
     snapshot.wahoo = {
@@ -430,6 +457,9 @@ export function ingestHardwarePacket(
   if (dev && readingText && onDeviceUpdated && packet.source !== 'http_bridge') {
     const lastTs = lastServerSyncAt[dev.id] || 0;
     const immediate = packet.type === 'xiaomi_scale' || packet.type === 'bp_b05';
+    const effectiveBattPct =
+      packet.batteryPct ??
+      (packet.type === 'myoblue_emg' ? snapshot.myoblue.batteryPct : undefined);
     if (immediate || Date.now() - lastTs > 4000) {
       lastServerSyncAt[dev.id] = Date.now();
       apiRequest<EquipmentDevice>(`/api/equipment/${dev.id}`, {
@@ -438,7 +468,7 @@ export function ingestHardwarePacket(
           connected: true,
           streaming: true,
           lastReadingText: readingText,
-          ...(packet.batteryPct !== undefined ? { batteryPct: packet.batteryPct } : {}),
+          ...(effectiveBattPct !== undefined ? { batteryPct: effectiveBattPct } : {}),
         }),
       })
         .then((updated) => onDeviceUpdated(updated))
@@ -669,7 +699,9 @@ export async function connectRealHardwareDevice(params: {
       addressType: params.nativeAddressType,
       port: params.nativePort,
       protocol: params.nativeProtocol || device.hardwareConfig?.nativeProtocol || 'auto',
-      baudRate: device.hardwareConfig?.serialBaudRate || 115200,
+      baudRate:
+        device.hardwareConfig?.serialBaudRate ||
+        (device.type === 'myoblue_emg' ? 1000000 : 115200),
       onPacket: (pkt) => ingestHardwarePacket(pkt, onDeviceUpdated),
       onProgress,
       onStandby,
@@ -679,7 +711,10 @@ export async function connectRealHardwareDevice(params: {
     });
   } else if (transport === 'web_serial') {
     outcome = await connectEsp32WebSerial({
-      baudRate: device.hardwareConfig?.serialBaudRate || 115200,
+      type: device.type,
+      baudRate:
+        device.hardwareConfig?.serialBaudRate ||
+        (device.type === 'myoblue_emg' ? 1000000 : 115200),
       onPacket: (pkt) => ingestHardwarePacket(pkt, onDeviceUpdated),
       onDisconnect,
     });
@@ -1419,6 +1454,9 @@ export async function disconnectRealHardwareDevice(params: {
     handles.delete(params.device.type);
     await handle.disconnect().catch(() => undefined);
   }
+  if (params.device.type === 'myoblue_emg') {
+    nativeMyoDecoder.reset();
+  }
   clearSnapshotChannel(params.device.type, true);
   notifyListeners();
 
@@ -1487,6 +1525,50 @@ export async function tareEsp32Hardware(params: {
     notifyListeners();
   }
   return `Тензодатчики конечностей обнулены по текущему сигналу (смещения: ЛР ${zeroOffsets.lh}, ПР ${zeroOffsets.rh}, ЛН ${zeroOffsets.lf}, ПН ${zeroOffsets.rf}).`;
+}
+
+export type WinchMoveAction =
+  | 'UP'
+  | 'DOWN'
+  | 'HOLD'
+  | 'STOP'
+  | 'FAST_DOWN'
+  | 'LOCK_WEIGHT'
+  | 'ESTOP'
+  | 'RESET_ESTOP';
+
+export type WinchControlCommand =
+  | {
+      cmd: 'WINCH_CONFIG';
+      voltage: 220;
+      targetKg: number;
+      maxKg: number;
+      autoLock: boolean;
+      autoHold: boolean;
+      speedPct: number;
+    }
+  | {
+      cmd: 'WINCH_MOVE';
+      action: WinchMoveAction;
+      targetKg: number;
+      maxKg: number;
+      speedPct: number;
+    }
+  | {
+      cmd: 'PING';
+      targetKg: number;
+      maxKg: number;
+    };
+
+export async function sendEsp32WinchCommand(
+  payload: WinchControlCommand
+): Promise<{ sent: boolean; transport?: string }> {
+  const handle = handles.get('esp32_limbs');
+  if (!handle?.sendCommand) {
+    return { sent: false };
+  }
+  await handle.sendCommand(`${JSON.stringify(payload)}\n`);
+  return { sent: true, transport: snapshot.esp32.source || 'esp32' };
 }
 
 export function getLiveSensorsSnapshot(): LiveSensorsSnapshot {

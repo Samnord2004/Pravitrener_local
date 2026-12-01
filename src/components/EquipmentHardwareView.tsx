@@ -27,6 +27,7 @@ import type {
   ClientProfile,
   EquipmentDevice,
   HardwareDeviceConfig,
+  MyoBlueGuiConfig,
   NativeBluetoothProtocol,
   ScaleCalibrationConfig,
 } from '../types';
@@ -57,6 +58,13 @@ import {
   calculateMiScale2Metrics,
   DEFAULT_MI_SCALE_CALIBRATION,
 } from '../utils/miScale2';
+import {
+  DEFAULT_MYOBLUE_GUI_CONFIG,
+  myoBlueRuntime,
+  normalizeMyoBlueConfig,
+  useMyoBlueRuntime,
+} from '../utils/myoblueEngine';
+import { MyoBlueControlPanel } from './MyoBlueControlPanel';
 import { NativeBluetoothModal } from './NativeBluetoothModal';
 
 interface EquipmentProps {
@@ -76,6 +84,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   onSyncClientReading,
 }) => {
   const liveSensors = useHardwareTelemetry();
+  const myoRt = useMyoBlueRuntime();
   const caps = useMemo(() => getHardwareCapabilities(), []);
 
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -146,6 +155,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   const [cfgAutoSync, setCfgAutoSync] = useState(true);
   const [cfgEmgGain, setCfgEmgGain] = useState(1.0);
   const [cfgEmgBaseline, setCfgEmgBaseline] = useState(0);
+  const [cfgMyoGui, setCfgMyoGui] = useState<MyoBlueGuiConfig>(DEFAULT_MYOBLUE_GUI_CONFIG);
   const [cfgScaleFactors, setCfgScaleFactors] = useState({ lh: 1, rh: 1, lf: 1, rf: 1 });
   const [nativePickerState, setNativePickerState] = useState<{
     device: EquipmentDevice;
@@ -602,12 +612,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   const openDeviceConfig = (dev: EquipmentDevice) => {
     const hc = dev.hardwareConfig;
     setCfgTransport(hc?.transport || 'web_bluetooth');
-    setCfgNameFilter(hc?.deviceNameFilter || '');
+    setCfgNameFilter(hc?.deviceNameFilter || (dev.type === 'myoblue_emg' ? 'MYOblue' : ''));
     setCfgBridgeUrl(hc?.bridgeUrl || 'ws://192.168.1.50:81');
-    setCfgBaudRate(hc?.serialBaudRate || 115200);
+    setCfgBaudRate(hc?.serialBaudRate || (dev.type === 'myoblue_emg' ? 1000000 : 115200));
     setCfgAutoSync(hc?.autoSyncToCard ?? true);
     setCfgEmgGain(hc?.emgGain ?? 1.0);
     setCfgEmgBaseline(hc?.emgBaselineMv ?? 0);
+    setCfgMyoGui(normalizeMyoBlueConfig(hc?.myoblueConfig || myoRt.config));
     setCfgScaleFactors(hc?.esp32ScaleFactors || { lh: 1, rh: 1, lf: 1, rf: 1 });
     setConfiguringDevice(dev);
   };
@@ -615,6 +626,10 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   const handleSaveDeviceConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!configuringDevice) return;
+    const isMyo = configuringDevice.type === 'myoblue_emg';
+    if (isMyo) {
+      myoBlueRuntime.updateConfig(cfgMyoGui);
+    }
     const updated = await apiRequest<EquipmentDevice>(`/api/equipment/${configuringDevice.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
@@ -627,6 +642,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
           autoSyncToCard: cfgAutoSync,
           emgGain: cfgEmgGain,
           emgBaselineMv: cfgEmgBaseline,
+          ...(isMyo ? { myoblueConfig: cfgMyoGui } : {}),
           esp32ScaleFactors: cfgScaleFactors,
         },
       }),
@@ -1257,6 +1273,24 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   </div>
                 )}
 
+                {dev.type === 'myoblue_emg' && (
+                  <div className="p-3 rounded-lg st-surface-muted border st-border text-[11px] space-y-1">
+                    <div className="flex items-center justify-between font-medium">
+                      <span>Пресет MYOblue-GUI (config.ini)</span>
+                      <span className="font-mono text-cyan-700 dark:text-cyan-400">
+                        {myoRt.config.sensorsNumber} канализ. · {myoRt.config.sampleRateHz} Гц
+                      </span>
+                    </div>
+                    <div className="font-mono text-[10px] st-muted">
+                      {myoRt.config.bandPassFilter
+                        ? `BP ${myoRt.config.bandPassLowHz}–${myoRt.config.bandPassHighHz} Гц`
+                        : 'BP выкл.'}{' '}
+                      · {myoRt.config.bandStopFilter ? `Notch ${myoRt.config.bandStopFreqHz} Гц` : 'Notch выкл.'} · RMS{' '}
+                      {myoRt.config.rmsIntervalSec} с · Триггер {myoRt.config.triggerValuesUv[0]} мкВ
+                    </div>
+                  </div>
+                )}
+
                 {dev.type === 'bp_b05' && (
                   <div className="p-3 rounded-lg st-surface-muted border st-border text-[11px] space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -1432,6 +1466,19 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   </button>
                 )}
 
+                {dev.type === 'myoblue_emg' && !isLive && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleConnect(dev, 'web_serial')}
+                    title="Подключить USB-приёмник ELEMYO MYOblue (1,000,000 baud)"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer"
+                  >
+                    <Usb className="w-3.5 h-3.5 text-cyan-600" />
+                    <span>USB (1 Mbps)</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => openDeviceConfig(dev)}
@@ -1445,6 +1492,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
           );
         })}
       </div>
+
+      {/* Expandable Developer MYOblue-GUI Control Panel */}
+      <MyoBlueControlPanel
+        device={equipment.find((d) => d.type === 'myoblue_emg')}
+        onDeviceUpdated={onDeviceUpdated}
+        defaultExpanded={false}
+      />
 
       {/* Modal: Per-Device Connection & Sync Configuration */}
       {configuringDevice && (
@@ -1479,7 +1533,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                 >
                   <option value="native_bluetooth">Штатный Bluetooth ОС (ПК / Смартфон Android)</option>
                   <option value="web_bluetooth">Web Bluetooth GATT (прямой BLE в Chrome/Edge)</option>
-                  {configuringDevice.type === 'esp32_limbs' && (
+                  {(configuringDevice.type === 'esp32_limbs' || configuringDevice.type === 'myoblue_emg') && (
                     <option value="web_serial">USB-C / COM-порт (Web Serial API)</option>
                   )}
                   <option value="websocket_bridge">Wi-Fi WebSocket / Локальный шлюз студии</option>
@@ -1498,7 +1552,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                         ? 'Пусто или имя тонометра'
                         : configuringDevice.type === 'xiaomi_scale'
                         ? 'Пусто или имя весов'
-                        : 'Напр. имя датчика'
+                        : 'Напр. MYOblue'
                     }
                     value={cfgNameFilter}
                     onChange={(e) => setCfgNameFilter(e.target.value)}
@@ -1538,6 +1592,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                       <option value={57600}>57600</option>
                       <option value={115200}>115200 (Стандартный)</option>
                       <option value={921600}>921600</option>
+                      <option value={1000000}>1000000 (MYOblue USB 1 Mbps)</option>
                     </select>
                   </div>
                 ) : (
@@ -1590,41 +1645,194 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
               )}
 
               {configuringDevice.type === 'myoblue_emg' && (
-                <div className="p-3 rounded-lg st-surface-muted border st-border grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-medium mb-1">Усиление ЭМГ (Gain)</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min={0.1}
-                      max={10}
-                      value={cfgEmgGain}
-                      onChange={(e) => setCfgEmgGain(Number(e.target.value) || 1)}
-                      className="w-full px-2.5 py-1.5 rounded border st-border st-surface font-mono"
-                    />
+                <div className="p-3 rounded-lg st-surface-muted border st-border space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Предварительные настройки MYOblue-GUI (config.ini)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCfgBaudRate(1000000);
+                        setCfgNameFilter('MYOblue');
+                        setCfgEmgGain(1.0);
+                        setCfgEmgBaseline(0);
+                        setCfgMyoGui(DEFAULT_MYOBLUE_GUI_CONFIG);
+                      }}
+                      className="text-[11px] st-accent-text hover:underline cursor-pointer"
+                    >
+                      Сброс config.ini
+                    </button>
                   </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-medium">Смещение покоя (мВ)</label>
-                      {liveSensors.myoblue.streaming && (
-                        <button
-                          type="button"
-                          onClick={() => setCfgEmgBaseline(liveSensors.myoblue.rawCh1Mv)}
-                          className="text-[10px] st-accent-text hover:underline cursor-pointer"
-                        >
-                          Считать покой
-                        </button>
-                      )}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Каналы (1–8)</label>
+                      <select
+                        value={cfgMyoGui.sensorsNumber}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({ ...p, sensorsNumber: Number(e.target.value) }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface font-mono"
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
                     </div>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={2}
-                      value={cfgEmgBaseline}
-                      onChange={(e) => setCfgEmgBaseline(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1.5 rounded border st-border st-surface font-mono"
-                    />
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Сглаживание огибающей α</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={0.99}
+                        value={cfgMyoGui.envelopeSmoothingCoefficient}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({
+                            ...p,
+                            envelopeSmoothingCoefficient: Number(e.target.value) || 0.95,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Окно RMS (сек)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0.05}
+                        max={5}
+                        value={cfgMyoGui.rmsIntervalSec}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({
+                            ...p,
+                            rmsIntervalSec: Number(e.target.value) || 0.5,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Полосовой (LF Гц)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={480}
+                        value={cfgMyoGui.bandPassLowHz}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({
+                            ...p,
+                            bandPassLowHz: Number(e.target.value) || 2,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Полосовой (HF Гц)</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={490}
+                        value={cfgMyoGui.bandPassHighHz}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({
+                            ...p,
+                            bandPassHighHz: Number(e.target.value) || 480,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Триггер сокр. (мкВ)</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={2500}
+                        step={10}
+                        value={cfgMyoGui.triggerValuesUv[0] ?? 100}
+                        onChange={(e) => {
+                          const v = Math.max(10, Math.min(2500, Number(e.target.value) || 100));
+                          setCfgMyoGui((p) => ({
+                            ...p,
+                            triggerValuesUv: p.triggerValuesUv.map(() => v),
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cfgMyoGui.bandPassFilter}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({ ...p, bandPassFilter: e.target.checked }))
+                        }
+                      />
+                      <span>Полосовой (2–480 Гц)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cfgMyoGui.bandStopFilter}
+                        onChange={(e) =>
+                          setCfgMyoGui((p) => ({ ...p, bandStopFilter: e.target.checked }))
+                        }
+                      />
+                      <span>Режекторный</span>
+                    </label>
+                    <select
+                      value={cfgMyoGui.bandStopFreqHz}
+                      onChange={(e) =>
+                        setCfgMyoGui((p) => ({
+                          ...p,
+                          bandStopFreqHz: Number(e.target.value) === 60 ? 60 : 50,
+                        }))
+                      }
+                      className="px-1.5 py-0.5 rounded border st-border st-surface font-mono"
+                    >
+                      <option value={50}>50 Гц</option>
+                      <option value={60}>60 Гц</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 pt-1 border-t st-border">
+                    <div>
+                      <label className="block font-medium mb-1">Усиление ЭМГ (Gain)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0.1}
+                        max={10}
+                        value={cfgEmgGain}
+                        onChange={(e) => setCfgEmgGain(Number(e.target.value) || 1)}
+                        className="w-full px-2.5 py-1.5 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="font-medium">Смещение покоя (мВ)</label>
+                        {liveSensors.myoblue.streaming && (
+                          <button
+                            type="button"
+                            onClick={() => setCfgEmgBaseline(liveSensors.myoblue.rawCh1Mv)}
+                            className="text-[10px] st-accent-text hover:underline cursor-pointer"
+                          >
+                            Считать покой
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={2}
+                        value={cfgEmgBaseline}
+                        onChange={(e) => setCfgEmgBaseline(Number(e.target.value) || 0)}
+                        className="w-full px-2.5 py-1.5 rounded border st-border st-surface font-mono"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

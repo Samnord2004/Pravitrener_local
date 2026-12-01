@@ -16,6 +16,9 @@ export interface PendingExerciseStats {
   minEmgCh2Mv: number;
   avgEmgCh2Mv: number;
   maxEmgCh2Mv: number;
+  minHrBpm?: number;
+  avgHrBpm?: number;
+  maxHrBpm?: number;
 }
 
 interface ExerciseFeedbackModalProps {
@@ -80,6 +83,9 @@ export const ExerciseFeedbackModal: React.FC<ExerciseFeedbackModalProps> = ({
       minEmgCh2Mv: Number(stats.minEmgCh2Mv.toFixed(2)),
       avgEmgCh2Mv: Number(stats.avgEmgCh2Mv.toFixed(2)),
       maxEmgCh2Mv: Number(stats.maxEmgCh2Mv.toFixed(2)),
+      minHrBpm: stats.minHrBpm,
+      avgHrBpm: stats.avgHrBpm,
+      maxHrBpm: stats.maxHrBpm,
       clientRating,
       discomfortLevel,
       clientFeeling: clientFeeling.trim() || undefined,
@@ -116,7 +122,7 @@ export const ExerciseFeedbackModal: React.FC<ExerciseFeedbackModalProps> = ({
 
         <div className="p-5 space-y-4 max-h-[75dvh] overflow-y-auto">
           {/* Recorded Sensor Min/Max Snapshot */}
-          <div className="grid grid-cols-3 gap-2 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
               <div className="text-[10px] text-slate-500">Длительность</div>
               <div className="font-mono font-bold text-sm mt-0.5 tabular-nums">
@@ -133,6 +139,14 @@ export const ExerciseFeedbackModal: React.FC<ExerciseFeedbackModalProps> = ({
               <div className="text-[10px] text-slate-500">Миодатчики (мин / макс)</div>
               <div className="font-mono font-bold text-sm mt-0.5 tabular-nums text-amber-600 dark:text-amber-400">
                 {stats.minEmgMv.toFixed(2)} / {stats.maxEmgMv.toFixed(2)} мВ
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+              <div className="text-[10px] text-slate-500">Пульс (мин / макс)</div>
+              <div className="font-mono font-bold text-sm mt-0.5 tabular-nums text-rose-600 dark:text-rose-400">
+                {stats.minHrBpm && stats.maxHrBpm
+                  ? `${stats.minHrBpm} / ${stats.maxHrBpm} уд/м`
+                  : '—'}
               </div>
             </div>
           </div>

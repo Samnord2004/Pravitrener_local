@@ -305,6 +305,11 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({
                           ЭМГ: {ex.minEmgMv !== undefined ? `${ex.minEmgMv.toFixed(2)}–` : ''}
                           {ex.maxEmgMv !== undefined ? ex.maxEmgMv.toFixed(2) : ex.avgEmgMv.toFixed(2)} мВ
                         </span>
+                        {ex.minHrBpm !== undefined && ex.maxHrBpm !== undefined && (
+                          <span className="px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300">
+                            Пульс: {ex.minHrBpm}–{ex.maxHrBpm} уд/м
+                          </span>
+                        )}
                         {typeof ex.clientRating === 'number' && (
                           <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold">
                             <Star className="w-3 h-3 fill-amber-400 text-amber-400" />

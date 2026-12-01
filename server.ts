@@ -3894,6 +3894,9 @@ async function startServer() {
           minEmgCh2Mv: typeof ex.minEmgCh2Mv === 'number' ? Number(ex.minEmgCh2Mv.toFixed(2)) : undefined,
           avgEmgCh2Mv: typeof ex.avgEmgCh2Mv === 'number' ? Number(ex.avgEmgCh2Mv.toFixed(2)) : undefined,
           maxEmgCh2Mv: typeof ex.maxEmgCh2Mv === 'number' ? Number(ex.maxEmgCh2Mv.toFixed(2)) : undefined,
+          minHrBpm: typeof ex.minHrBpm === 'number' && ex.minHrBpm > 0 ? Math.round(ex.minHrBpm) : undefined,
+          avgHrBpm: typeof ex.avgHrBpm === 'number' && ex.avgHrBpm > 0 ? Math.round(ex.avgHrBpm) : undefined,
+          maxHrBpm: typeof ex.maxHrBpm === 'number' && ex.maxHrBpm > 0 ? Math.round(ex.maxHrBpm) : undefined,
           clientRating:
             typeof ex.clientRating === 'number'
               ? Math.max(1, Math.min(5, Math.round(ex.clientRating)))

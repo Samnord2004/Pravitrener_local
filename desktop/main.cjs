@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, dialog, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -146,7 +146,88 @@ function saveConfig(cfg) {
 }
 
 let mainWindow = null;
+let myoblueWindow = null;
 let localServerProcess = null;
+
+function openMyoBlueWindow() {
+  if (myoblueWindow && !myoblueWindow.isDestroyed()) {
+    if (myoblueWindow.isMinimized()) myoblueWindow.restore();
+    myoblueWindow.focus();
+    const displays = screen.getAllDisplays();
+    return {
+      ok: true,
+      displayCount: displays.length,
+      onSecondaryDisplay: displays.length > 1,
+    };
+  }
+
+  const displays = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay();
+  const secondary = displays.find((d) => d.id !== primary.id) || null;
+  const bounds = secondary
+    ? {
+        x: secondary.workArea.x + 20,
+        y: secondary.workArea.y + 20,
+        width: Math.max(900, Math.min(1480, secondary.workArea.width - 40)),
+        height: Math.max(660, Math.min(960, secondary.workArea.height - 40)),
+      }
+    : {
+        width: 1280,
+        height: 860,
+      };
+
+  myoblueWindow = new BrowserWindow({
+    ...bounds,
+    minWidth: 800,
+    minHeight: 600,
+    title: 'MYOblue-GUI — Монитор миодатчиков (2-й экран)',
+    backgroundColor: '#020617',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  myoblueWindow.setMenuBarVisibility(false);
+
+  myoblueWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // ignore
+    }
+    return { action: 'deny' };
+  });
+
+  let targetOrigin = '';
+  try {
+    const cur = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getURL() : '';
+    if (cur) {
+      targetOrigin = new URL(cur).origin;
+    }
+  } catch {
+    targetOrigin = '';
+  }
+  if (!targetOrigin) {
+    const cfg = loadConfig();
+    targetOrigin = (cfg.serverUrl || 'http://127.0.0.1:3000').replace(/\/$/, '');
+  }
+
+  myoblueWindow.loadURL(`${targetOrigin}/?window=myoblue`).catch(() => undefined);
+  myoblueWindow.on('closed', () => {
+    myoblueWindow = null;
+  });
+
+  return {
+    ok: true,
+    displayCount: displays.length,
+    onSecondaryDisplay: Boolean(secondary),
+  };
+}
 
 function resolveStandaloneBundle() {
   const candidates = [
@@ -339,6 +420,13 @@ function createWindow() {
       }
     }
     pendingBtCallback = null;
+    if (myoblueWindow && !myoblueWindow.isDestroyed()) {
+      try {
+        myoblueWindow.close();
+      } catch {
+        // ignore
+      }
+    }
   });
 
   const ses = mainWindow.webContents.session;
@@ -366,6 +454,10 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
+      if (parsed.searchParams.get('window') === 'myoblue') {
+        openMyoBlueWindow();
+        return { action: 'deny' };
+      }
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
         shell.openExternal(parsed.toString());
       }
@@ -514,6 +606,8 @@ ipcMain.handle('desktop:open-github-url', async (_ev, rawUrl) => {
   await shell.openExternal(parsed.toString());
   return true;
 });
+
+ipcMain.handle('desktop:open-myoblue-window', () => openMyoBlueWindow());
 
 ipcMain.handle('desktop:bt-list', async () => nativeBt.listDevices());
 ipcMain.handle('desktop:bt-connect', async (_ev, params) =>

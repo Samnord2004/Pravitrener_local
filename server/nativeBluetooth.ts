@@ -11,7 +11,7 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-const ALLOWED_BAUDS = new Set([9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600]);
+const ALLOWED_BAUDS = new Set([9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000]);
 const MAC_REGEX = /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/;
 const HEX12_REGEX = /^[0-9A-Fa-f]{12}$/;
 const WIN_COM_REGEX = /^COM\d{1,3}$/i;
@@ -45,7 +45,7 @@ export function detectRecommendedTypes(name: string): EquipmentType[] {
   ) {
     out.push('esp32_limbs');
   }
-  if (/myo|emg|мио|muscle/.test(lower)) {
+  if (/myo|elemyo|emg|мио|muscle/.test(lower)) {
     out.push('myoblue_emg');
   }
   if (/tickr|wahoo|heart|hr|hrm|polar|garmin|coospo|magene|puls|пульс/.test(lower)) {

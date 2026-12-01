@@ -381,11 +381,40 @@ export function getDb(): StudioDatabase {
         parsed.hardwareRealModeInitialized = true;
         saveDb(parsed);
       } else if (Array.isArray(parsed.equipment)) {
-        parsed.equipment = parsed.equipment.map((d) =>
-          d.type === 'xiaomi_scale' && !d.calibration
-            ? { ...d, calibration: { ...DEFAULT_MI_SCALE_CALIBRATION } }
-            : d
-        );
+        const seedMap = new Map(createInitialDatabase().equipment.map((item) => [item.type, item]));
+        parsed.equipment = parsed.equipment.map((d) => {
+          if (d.type === 'xiaomi_scale' && !d.calibration) {
+            return { ...d, calibration: { ...DEFAULT_MI_SCALE_CALIBRATION } };
+          }
+          if (d.type === 'myoblue_emg') {
+            const def = seedMap.get('myoblue_emg');
+            if (def && !d.hardwareConfig?.myoblueConfig) {
+              return {
+                ...d,
+                protocol:
+                  d.protocol === 'BLE 5.0 GATT Notify (Nordic UART / FFE0)'
+                    ? def.protocol
+                    : d.protocol,
+                hardwareConfig: {
+                  ...def.hardwareConfig,
+                  ...d.hardwareConfig,
+                  transport:
+                    d.hardwareConfig?.transport ||
+                    def.hardwareConfig?.transport ||
+                    'web_bluetooth',
+                  deviceNameFilter:
+                    d.hardwareConfig?.deviceNameFilter || def.hardwareConfig?.deviceNameFilter,
+                  serialBaudRate:
+                    d.hardwareConfig?.serialBaudRate ||
+                    def.hardwareConfig?.serialBaudRate ||
+                    1000000,
+                  myoblueConfig: def.hardwareConfig?.myoblueConfig,
+                },
+              };
+            }
+          }
+          return d;
+        });
       }
       if (Array.isArray(parsed.templates) && !parsed.templates.some((t) => t.trigger === 'birthday')) {
         parsed.templates.push({

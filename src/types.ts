@@ -595,6 +595,26 @@ export interface NativeBluetoothDeviceInfo {
   recommendedFor?: EquipmentType[];
 }
 
+export interface MyoBlueGuiConfig {
+  sampleRateHz: number;
+  sensorsNumber: number; // 1..8
+  rawEmg: boolean;
+  rectification: boolean;
+  envelope: boolean;
+  envelopeSmoothingCoefficient: number; // 0..1 (default 0.95)
+  rms: boolean;
+  rmsIntervalSec: number; // 0.01..10 (default 0.5)
+  bandStopFilter: boolean;
+  bandStopFreqHz: 50 | 60;
+  bandPassFilter: boolean;
+  bandPassLowHz: number; // 1..450 (default 2)
+  bandPassHighHz: number; // 10..490 (default 480)
+  yRangeUv: number; // 500..2500 (default 2000 -> -2000..2000 uV)
+  timeWindowSec: number; // 1..10 (default 4)
+  selectedFftSensor: number; // 0..7
+  triggerValuesUv: number[]; // length 8, default 100 uV each
+}
+
 export interface HardwareDeviceConfig {
   transport: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge';
   deviceNameFilter?: string;
@@ -605,6 +625,7 @@ export interface HardwareDeviceConfig {
   autoSyncToCard?: boolean;
   emgGain?: number;
   emgBaselineMv?: number;
+  myoblueConfig?: Partial<MyoBlueGuiConfig>;
   esp32ZeroOffsets?: { lh: number; rh: number; lf: number; rf: number };
   esp32ScaleFactors?: { lh: number; rh: number; lf: number; rf: number };
   lastDeviceName?: string;
@@ -626,9 +647,14 @@ export interface LiveHardwarePacket {
   rh?: number;
   lf?: number;
   rf?: number;
-  // MYOblue 2-ch EMG (mV)
+  // MYOblue 2-ch / 8-ch EMG (mV + optional 1000Hz burst samples in uV)
   emgCh1Mv?: number;
   emgCh2Mv?: number;
+  myoblueSensorIndex?: number; // 0..7 (Sensor 1..8)
+  myoblueMsgNum?: number;
+  myoblueBatteryV?: number;
+  myoblueSamplesUv?: number[];
+  myoblueRawAdc?: number[];
   // Wahoo TICKR FIT HR (bpm)
   heartRateBpm?: number;
   sensorContact?: boolean;
@@ -706,6 +732,9 @@ export interface CompletedExerciseLog {
   minEmgCh2Mv?: number;
   maxEmgCh2Mv?: number;
   avgEmgCh2Mv?: number;
+  minHrBpm?: number;
+  avgHrBpm?: number;
+  maxHrBpm?: number;
   clientRating?: number; // 1..5 звёзд
   discomfortLevel?: number; // 0..10
   clientFeeling?: string;

@@ -24,9 +24,14 @@ import {
   Lock,
   Unlock,
   Move,
-  Minus,
-  Plus,
-  Type,
+  ChevronDown,
+  ChevronUp,
+  ArrowUp,
+  ArrowDown,
+  Square,
+  ChevronsDown,
+  ShieldAlert,
+  Zap,
 } from 'lucide-react';
 import type {
   Booking,
@@ -57,14 +62,19 @@ import {
   getHardwareConnectionStatus,
   hasActiveHardwareHandle,
   ingestHardwarePacket,
+  sendEsp32WinchCommand,
   useHardwareTelemetry,
   waitForNextBpReading,
+  type WinchMoveAction,
 } from '../utils/hardwareManager';
 import { NativeBluetoothModal } from './NativeBluetoothModal';
+import { MyoBlueControlPanel } from './MyoBlueControlPanel';
 import { exportSessionReportPdf } from '../utils/pdfReport';
 import {
   computeProgramDifficulty,
+  EXERCISE_LIMB_ROWS,
   inferExerciseDifficulty,
+  normalizeLimbMatrix,
 } from '../utils/serviceCategories';
 import { DifficultyStars } from './DifficultyStars';
 import { VolumetricPulseHeart } from './VolumetricPulseHeart';
@@ -126,12 +136,30 @@ const PIN_LABELS: Record<keyof PinOffsets, string> = {
   heart: 'Сердце',
 };
 
+type SessionBlockKey =
+  | 'client'
+  | 'timer'
+  | 'exercise'
+  | 'notes'
+  | 'silhouette'
+  | 'sensors'
+  | 'winchTarget'
+  | 'winchControl'
+  | 'chart'
+  | 'measurements'
+  | 'myobluePanel';
+
 interface LiveSessionLayoutPrefs {
   leftWidthPx: number;
   rightWidthPx: number;
   lowerHeightPx: number;
   bottomLeftPct: number;
   fontScale: number;
+  leftClientHeightPx: number;
+  leftTimerHeightPx: number;
+  leftExerciseHeightPx: number;
+  leftNotesHeightPx: number;
+  collapsedBlocks: Partial<Record<SessionBlockKey, boolean>>;
 }
 
 const DEFAULT_LAYOUT_PREFS: LiveSessionLayoutPrefs = {
@@ -140,6 +168,11 @@ const DEFAULT_LAYOUT_PREFS: LiveSessionLayoutPrefs = {
   lowerHeightPx: 230,
   bottomLeftPct: 58,
   fontScale: 1,
+  leftClientHeightPx: 132,
+  leftTimerHeightPx: 204,
+  leftExerciseHeightPx: 268,
+  leftNotesHeightPx: 102,
+  collapsedBlocks: { myobluePanel: true },
 };
 
 const clampNum = (value: unknown, min: number, max: number, fallback: number): number => {
@@ -170,12 +203,49 @@ function loadLayoutPrefs(userId: string): LiveSessionLayoutPrefs {
     const raw = localStorage.getItem(layoutStorageKey(userId));
     if (!raw) return DEFAULT_LAYOUT_PREFS;
     const parsed = JSON.parse(raw) as Partial<LiveSessionLayoutPrefs>;
+    const rawCollapsed =
+      parsed.collapsedBlocks && typeof parsed.collapsedBlocks === 'object'
+        ? parsed.collapsedBlocks
+        : {};
+    const collapsedBlocks: Partial<Record<SessionBlockKey, boolean>> = {
+      myobluePanel: true,
+    };
+    (
+      [
+        'client',
+        'timer',
+        'exercise',
+        'notes',
+        'silhouette',
+        'sensors',
+        'winchTarget',
+        'winchControl',
+        'chart',
+        'measurements',
+        'myobluePanel',
+      ] as SessionBlockKey[]
+    ).forEach((k) => {
+      if (typeof rawCollapsed[k] === 'boolean') collapsedBlocks[k] = rawCollapsed[k];
+    });
     return {
       leftWidthPx: Math.round(clampNum(parsed.leftWidthPx, 210, 540, DEFAULT_LAYOUT_PREFS.leftWidthPx)),
       rightWidthPx: Math.round(clampNum(parsed.rightWidthPx, 210, 540, DEFAULT_LAYOUT_PREFS.rightWidthPx)),
       lowerHeightPx: Math.round(clampNum(parsed.lowerHeightPx, 155, 480, DEFAULT_LAYOUT_PREFS.lowerHeightPx)),
       bottomLeftPct: Number(clampNum(parsed.bottomLeftPct, 28, 74, DEFAULT_LAYOUT_PREFS.bottomLeftPct).toFixed(1)),
       fontScale: Number(clampNum(parsed.fontScale, 0.85, 1.5, DEFAULT_LAYOUT_PREFS.fontScale).toFixed(2)),
+      leftClientHeightPx: Math.round(
+        clampNum(parsed.leftClientHeightPx, 78, 360, DEFAULT_LAYOUT_PREFS.leftClientHeightPx)
+      ),
+      leftTimerHeightPx: Math.round(
+        clampNum(parsed.leftTimerHeightPx, 130, 420, DEFAULT_LAYOUT_PREFS.leftTimerHeightPx)
+      ),
+      leftExerciseHeightPx: Math.round(
+        clampNum(parsed.leftExerciseHeightPx, 110, 680, DEFAULT_LAYOUT_PREFS.leftExerciseHeightPx)
+      ),
+      leftNotesHeightPx: Math.round(
+        clampNum(parsed.leftNotesHeightPx, 72, 360, DEFAULT_LAYOUT_PREFS.leftNotesHeightPx)
+      ),
+      collapsedBlocks,
     };
   } catch {
     return DEFAULT_LAYOUT_PREFS;
@@ -304,6 +374,8 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
   const [exerciseElapsedSec, setExerciseElapsedSec] = useState(0);
   const [sessionElapsedSec, setSessionElapsedSec] = useState(0);
   const [targetWinchKg, setTargetWinchKg] = useState(120);
+  const [exerciseMaxLimitKg, setExerciseMaxLimitKg] = useState<string>('');
+  const [showExerciseOverview, setShowExerciseOverview] = useState(true);
   const [completedExercises, setCompletedExercises] = useState<CompletedExerciseLog[]>([]);
   const [sessionNotes, setSessionNotes] = useState('');
 
@@ -350,20 +422,44 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     loadLayoutPrefs(currentUser.id)
   );
   const effectiveFontScale = externalFontScale ?? layoutPrefs.fontScale;
-  const updateSessionFontScale = (nextScale: number) => {
-    const clamped = Number(clampNum(nextScale, 0.85, 1.5, DEFAULT_LAYOUT_PREFS.fontScale).toFixed(2));
-    setLayoutPrefs((prev) => ({ ...prev, fontScale: clamped }));
-    onExternalFontScaleChange?.(clamped);
-  };
   useEffect(() => {
     if (externalFontScale === undefined) return;
     setLayoutPrefs((prev) =>
       prev.fontScale === externalFontScale ? prev : { ...prev, fontScale: externalFontScale }
     );
   }, [externalFontScale]);
-  const [activeResize, setActiveResize] = useState<'left' | 'right' | 'lower' | 'bottomSplit' | null>(
-    null
-  );
+  const [activeResize, setActiveResize] = useState<
+    | 'left'
+    | 'right'
+    | 'lower'
+    | 'bottomSplit'
+    | 'leftClient'
+    | 'leftTimer'
+    | 'leftExercise'
+    | 'leftNotes'
+    | null
+  >(null);
+
+  const isBlockCollapsed = (block: SessionBlockKey) =>
+    Boolean(layoutPrefs.collapsedBlocks?.[block]);
+  const toggleBlockCollapsed = (block: SessionBlockKey) => {
+    setLayoutPrefs((prev) => ({
+      ...prev,
+      collapsedBlocks: {
+        ...(prev.collapsedBlocks || {}),
+        [block]: !prev.collapsedBlocks?.[block],
+      },
+    }));
+  };
+
+  // 220V Electric Winch Controller State (tied strictly to Целевая тяга & Макс. кг)
+  const [winchStatus, setWinchStatus] = useState<
+    'IDLE' | 'UP' | 'DOWN' | 'HOLD' | 'LOCKED_WEIGHT' | 'FAST_DOWN' | 'ESTOP'
+  >('IDLE');
+  const [winchSpeedPct, setWinchSpeedPct] = useState<number>(35);
+  const [winchAutoLock, setWinchAutoLock] = useState<boolean>(true);
+  const [winchAutoHold, setWinchAutoHold] = useState<boolean>(false);
+  const [winchLastCmdMsg, setWinchLastCmdMsg] = useState<string>('');
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const upperBandRef = useRef<HTMLDivElement | null>(null);
@@ -390,7 +486,15 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
   }, [currentUser.id, layoutPrefs]);
 
   const startPanelResize = (
-    mode: 'left' | 'right' | 'lower' | 'bottomSplit',
+    mode:
+      | 'left'
+      | 'right'
+      | 'lower'
+      | 'bottomSplit'
+      | 'leftClient'
+      | 'leftTimer'
+      | 'leftExercise'
+      | 'leftNotes',
     e: React.PointerEvent
   ) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -404,7 +508,13 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     const prevSelect = document.body.style.userSelect;
 
     setActiveResize(mode);
-    document.body.style.cursor = mode === 'lower' ? 'row-resize' : 'col-resize';
+    const isRowResize =
+      mode === 'lower' ||
+      mode === 'leftClient' ||
+      mode === 'leftTimer' ||
+      mode === 'leftExercise' ||
+      mode === 'leftNotes';
+    document.body.style.cursor = isRowResize ? 'row-resize' : 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -431,6 +541,26 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
         const deltaPct = (dx / Math.max(320, lowerW)) * 100;
         const nextPct = Number(clampNum(startPrefs.bottomLeftPct + deltaPct, 28, 74, startPrefs.bottomLeftPct).toFixed(1));
         setLayoutPrefs((prev) => ({ ...prev, bottomLeftPct: nextPct }));
+      } else if (mode === 'leftClient') {
+        const nextH = Math.round(
+          clampNum(startPrefs.leftClientHeightPx + dy, 78, 360, startPrefs.leftClientHeightPx)
+        );
+        setLayoutPrefs((prev) => ({ ...prev, leftClientHeightPx: nextH }));
+      } else if (mode === 'leftTimer') {
+        const nextH = Math.round(
+          clampNum(startPrefs.leftTimerHeightPx + dy, 130, 420, startPrefs.leftTimerHeightPx)
+        );
+        setLayoutPrefs((prev) => ({ ...prev, leftTimerHeightPx: nextH }));
+      } else if (mode === 'leftExercise') {
+        const nextH = Math.round(
+          clampNum(startPrefs.leftExerciseHeightPx + dy, 110, 680, startPrefs.leftExerciseHeightPx)
+        );
+        setLayoutPrefs((prev) => ({ ...prev, leftExerciseHeightPx: nextH }));
+      } else if (mode === 'leftNotes') {
+        const nextH = Math.round(
+          clampNum(startPrefs.leftNotesHeightPx + dy, 72, 360, startPrefs.leftNotesHeightPx)
+        );
+        setLayoutPrefs((prev) => ({ ...prev, leftNotesHeightPx: nextH }));
       }
     };
 
@@ -526,6 +656,11 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     maxEmg2: 0,
     emg2Sum: 0,
     emgCount: 0,
+    hasHr: false,
+    minHr: Infinity,
+    maxHr: 0,
+    hrSum: 0,
+    hrCount: 0,
   });
 
   const makeEmptySesAcc = () => ({
@@ -766,6 +901,13 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
 
     if (wahooConnected && liveSensors.wahoo.heartRateBpm > 0) {
       const hr = liveSensors.wahoo.heartRateBpm;
+      if (sessionActive && exerciseState === 'running') {
+        ex.hasHr = true;
+        ex.minHr = Math.min(ex.minHr, hr);
+        ex.maxHr = Math.max(ex.maxHr, hr);
+        ex.hrSum += hr;
+        ex.hrCount += 1;
+      }
       targetAcc.hasHr = true;
       targetAcc.minHr = Math.min(targetAcc.minHr, hr);
       targetAcc.maxHr = Math.max(targetAcc.maxHr, hr);
@@ -941,10 +1083,171 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
   ]);
 
   const safeTargetWinchKg = Math.max(10, targetWinchKg || 10);
+  const parsedExerciseLimitKg = Number(exerciseMaxLimitKg) > 0 ? Number(exerciseMaxLimitKg) : 0;
+  const effectiveMaxThresholdKg =
+    parsedExerciseLimitKg > 0
+      ? Math.min(safeTargetWinchKg, parsedExerciseLimitKg)
+      : safeTargetWinchKg;
+  const limitExceeded = parsedExerciseLimitKg > 0 && telemetry.totalWinchKg >= parsedExerciseLimitKg;
   const loadRatio = telemetry.totalWinchKg / safeTargetWinchKg;
   const loadPct = Math.round(loadRatio * 100);
   const loadStatus: 'normal' | 'warning' | 'danger' =
-    loadRatio >= 1 ? 'danger' : loadRatio >= 0.85 ? 'warning' : 'normal';
+    limitExceeded || loadRatio >= 1
+      ? 'danger'
+      : telemetry.totalWinchKg >= effectiveMaxThresholdKg * 0.85
+      ? 'warning'
+      : 'normal';
+
+  const dispatchWinchMove = async (action: WinchMoveAction, statusNote?: string) => {
+    if (action === 'ESTOP') {
+      setWinchAutoHold(false);
+      setWinchStatus('ESTOP');
+      setWinchLastCmdMsg(statusNote || 'Аварийный стоп 220В активирован');
+    } else if (action === 'RESET_ESTOP') {
+      setWinchStatus('IDLE');
+      setWinchLastCmdMsg(statusNote || 'Аварийный стоп сброшен, привод на тормозе');
+    } else if (action === 'UP') {
+      if (winchStatus === 'ESTOP') return;
+      if (winchAutoLock && telemetry.totalWinchKg >= effectiveMaxThresholdKg) {
+        setWinchStatus('LOCKED_WEIGHT');
+        setWinchLastCmdMsg(
+          `Блокировка тяги: достигнут предел ${effectiveMaxThresholdKg} кг`
+        );
+        await sendEsp32WinchCommand({
+          cmd: 'WINCH_MOVE',
+          action: 'LOCK_WEIGHT',
+          targetKg: safeTargetWinchKg,
+          maxKg: effectiveMaxThresholdKg,
+          speedPct: winchSpeedPct,
+        }).catch(() => undefined);
+        return;
+      }
+      setWinchStatus('UP');
+      setWinchLastCmdMsg(statusNote || `Набор тяги вверх (цель ${effectiveMaxThresholdKg} кг)`);
+    } else if (action === 'DOWN') {
+      if (winchStatus === 'ESTOP') return;
+      setWinchStatus('DOWN');
+      setWinchLastCmdMsg(statusNote || 'Плавное стравливание троса');
+    } else if (action === 'FAST_DOWN') {
+      if (winchStatus === 'ESTOP') return;
+      setWinchAutoHold(false);
+      setWinchStatus('FAST_DOWN');
+      setWinchLastCmdMsg(statusNote || 'Контролируемый быстрый спуск до < 2 кг');
+    } else if (action === 'HOLD') {
+      if (winchStatus === 'ESTOP') return;
+      setWinchStatus('HOLD');
+      setWinchLastCmdMsg(statusNote || `Автокоррекция тяги: ${safeTargetWinchKg} ±2 кг`);
+    } else if (action === 'LOCK_WEIGHT') {
+      setWinchStatus('LOCKED_WEIGHT');
+      setWinchLastCmdMsg(statusNote || `Автоблок: цель ${effectiveMaxThresholdKg} кг достигнута`);
+    } else {
+      if (winchStatus !== 'ESTOP') {
+        setWinchStatus('IDLE');
+        setWinchLastCmdMsg(statusNote || 'Стоп · электромагнитный тормоз зафиксирован');
+      }
+    }
+
+    try {
+      const res = await sendEsp32WinchCommand({
+        cmd: 'WINCH_MOVE',
+        action,
+        targetKg: safeTargetWinchKg,
+        maxKg: effectiveMaxThresholdKg,
+        speedPct: winchSpeedPct,
+      });
+      if (!res.sent && esp32Connected) {
+        setWinchLastCmdMsg((prev) => prev || 'Канал ESP32 занят');
+      }
+    } catch {
+      setWinchLastCmdMsg('Ошибка передачи команды на контроллер 220В');
+    }
+  };
+
+  // Automatic weight blocker & fast-release completion guard
+  useEffect(() => {
+    if (winchStatus === 'ESTOP') return;
+    if (
+      (winchAutoLock || limitExceeded) &&
+      telemetry.totalWinchKg >= effectiveMaxThresholdKg &&
+      (winchStatus === 'UP' || (winchStatus === 'HOLD' && limitExceeded))
+    ) {
+      setWinchStatus('LOCKED_WEIGHT');
+      setWinchLastCmdMsg(
+        `Автоблок: достигнуто натяжение ${telemetry.totalWinchKg.toFixed(1)} / ${effectiveMaxThresholdKg} кг`
+      );
+      sendEsp32WinchCommand({
+        cmd: 'WINCH_MOVE',
+        action: 'LOCK_WEIGHT',
+        targetKg: safeTargetWinchKg,
+        maxKg: effectiveMaxThresholdKg,
+        speedPct: winchSpeedPct,
+      }).catch(() => undefined);
+    } else if (
+      winchStatus === 'FAST_DOWN' &&
+      esp32Connected &&
+      telemetry.totalWinchKg <= 2
+    ) {
+      setWinchStatus('IDLE');
+      setWinchLastCmdMsg('Быстрый спуск завершён: стропы ослаблены');
+      sendEsp32WinchCommand({
+        cmd: 'WINCH_MOVE',
+        action: 'STOP',
+        targetKg: safeTargetWinchKg,
+        maxKg: effectiveMaxThresholdKg,
+        speedPct: winchSpeedPct,
+      }).catch(() => undefined);
+    }
+  }, [
+    telemetry.totalWinchKg,
+    effectiveMaxThresholdKg,
+    safeTargetWinchKg,
+    limitExceeded,
+    winchAutoLock,
+    winchStatus,
+    winchSpeedPct,
+    esp32Connected,
+  ]);
+
+  // Push 220V VFD configuration to ESP32 when thresholds/settings change
+  useEffect(() => {
+    if (!esp32Connected) return;
+    sendEsp32WinchCommand({
+      cmd: 'WINCH_CONFIG',
+      voltage: 220,
+      targetKg: safeTargetWinchKg,
+      maxKg: effectiveMaxThresholdKg,
+      autoLock: winchAutoLock,
+      autoHold: winchAutoHold && winchStatus !== 'ESTOP',
+      speedPct: winchSpeedPct,
+    }).catch(() => undefined);
+  }, [
+    esp32Connected,
+    safeTargetWinchKg,
+    effectiveMaxThresholdKg,
+    winchAutoLock,
+    winchAutoHold,
+    winchSpeedPct,
+    winchStatus,
+  ]);
+
+  // Safety Heartbeat while winch drive is active
+  useEffect(() => {
+    if (!esp32Connected) return;
+    const isMoving =
+      winchStatus === 'UP' ||
+      winchStatus === 'DOWN' ||
+      winchStatus === 'HOLD' ||
+      winchStatus === 'FAST_DOWN';
+    if (!isMoving) return;
+    const timer = setInterval(() => {
+      sendEsp32WinchCommand({
+        cmd: 'PING',
+        targetKg: safeTargetWinchKg,
+        maxKg: effectiveMaxThresholdKg,
+      }).catch(() => undefined);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [esp32Connected, winchStatus, safeTargetWinchKg, effectiveMaxThresholdKg]);
 
   const silhouetteSrc =
     activeClient?.gender === 'female'
@@ -1032,6 +1335,24 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     const minEmg2 = acc.hasEmg && Number.isFinite(acc.minEmg2) ? acc.minEmg2 : telemetry.emgCh2Mv;
     const avgEmg2 = acc.emgCount > 0 ? acc.emg2Sum / acc.emgCount : telemetry.emgCh2Mv;
     const maxEmg2 = Math.max(acc.maxEmg2, telemetry.emgCh2Mv);
+    const minHrBpm =
+      acc.hasHr && Number.isFinite(acc.minHr)
+        ? Math.round(acc.minHr)
+        : telemetry.heartRateBpm > 0
+        ? Math.round(telemetry.heartRateBpm)
+        : undefined;
+    const avgHrBpm =
+      acc.hrCount > 0
+        ? Math.round(acc.hrSum / acc.hrCount)
+        : telemetry.heartRateBpm > 0
+        ? Math.round(telemetry.heartRateBpm)
+        : undefined;
+    const maxHrBpm =
+      acc.hasHr && acc.maxHr > 0
+        ? Math.round(acc.maxHr)
+        : telemetry.heartRateBpm > 0
+        ? Math.round(telemetry.heartRateBpm)
+        : undefined;
 
     return {
       exerciseId: currentExercise.id,
@@ -1047,6 +1368,9 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
       minEmgCh2Mv: minEmg2,
       avgEmgCh2Mv: avgEmg2,
       maxEmgCh2Mv: maxEmg2,
+      minHrBpm,
+      avgHrBpm,
+      maxHrBpm,
     };
   };
 
@@ -1688,12 +2012,56 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     return { winchPath, emg1Path, emg2Path, targetY };
   }, [history, telemetry, safeTargetWinchKg]);
 
-  const layoutDirty =
-    layoutPrefs.leftWidthPx !== DEFAULT_LAYOUT_PREFS.leftWidthPx ||
-    layoutPrefs.rightWidthPx !== DEFAULT_LAYOUT_PREFS.rightWidthPx ||
-    layoutPrefs.lowerHeightPx !== DEFAULT_LAYOUT_PREFS.lowerHeightPx ||
-    layoutPrefs.bottomLeftPct !== DEFAULT_LAYOUT_PREFS.bottomLeftPct ||
-    effectiveFontScale !== DEFAULT_LAYOUT_PREFS.fontScale;
+  const currentExerciseLimbMatrix = useMemo(
+    () => (currentExercise ? normalizeLimbMatrix(currentExercise.limbAngleMatrix) : null),
+    [currentExercise]
+  );
+
+  const clientCollapsed = isBlockCollapsed('client');
+  const timerCollapsed = isBlockCollapsed('timer');
+  const exerciseCollapsed = isBlockCollapsed('exercise');
+  const notesCollapsed = isBlockCollapsed('notes');
+  const silhouetteCollapsed = isBlockCollapsed('silhouette');
+  const sensorsCollapsed = isBlockCollapsed('sensors');
+  const winchTargetCollapsed = isBlockCollapsed('winchTarget');
+  const winchControlCollapsed = isBlockCollapsed('winchControl');
+  const chartCollapsed = isBlockCollapsed('chart');
+  const measurementsCollapsed = isBlockCollapsed('measurements');
+  const myobluePanelCollapsed = layoutPrefs.collapsedBlocks?.myobluePanel ?? true;
+
+  const expandedLeftCount = [
+    !clientCollapsed,
+    !timerCollapsed,
+    !exerciseCollapsed,
+    !notesCollapsed,
+  ].filter(Boolean).length;
+  const bothLowerCollapsed = chartCollapsed && measurementsCollapsed;
+  const connectedSensorsCount = equipment.filter((d) => {
+    const st = getHardwareConnectionStatus(d, liveSensors).state;
+    return st === 'connected' || st === 'standby';
+  }).length;
+
+  const winchStatusMeta = (() => {
+    switch (winchStatus) {
+      case 'UP':
+        return { label: 'Набор тяги', cls: 'bg-cyan-600 text-white' };
+      case 'DOWN':
+        return { label: 'Спуск', cls: 'bg-sky-600 text-white' };
+      case 'HOLD':
+        return { label: 'Автокоррекция', cls: 'bg-emerald-600 text-white' };
+      case 'LOCKED_WEIGHT':
+        return { label: 'Автоблок (вес)', cls: 'bg-amber-500 text-slate-950' };
+      case 'FAST_DOWN':
+        return { label: 'Быстр. спуск', cls: 'bg-orange-600 text-white animate-pulse' };
+      case 'ESTOP':
+        return { label: 'АВАРИЯ E-STOP', cls: 'bg-red-600 text-white animate-pulse' };
+      default:
+        return {
+          label: 'Тормоз',
+          cls: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
+        };
+    }
+  })();
 
   const sessionCssVars = {
     '--ls-left-w': `${layoutPrefs.leftWidthPx}px`,
@@ -1701,108 +2069,68 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     '--ls-lower-h': `${layoutPrefs.lowerHeightPx}px`,
     '--ls-bottom-left-w': `${layoutPrefs.bottomLeftPct}%`,
     '--ls-font-scale': String(effectiveFontScale),
+    '--ls-left-client-h': `${layoutPrefs.leftClientHeightPx}px`,
+    '--ls-left-timer-h': `${layoutPrefs.leftTimerHeightPx}px`,
+    '--ls-left-ex-h': `${layoutPrefs.leftExerciseHeightPx}px`,
+    '--ls-left-notes-h': `${layoutPrefs.leftNotesHeightPx}px`,
   } as React.CSSProperties;
 
   return (
     <div
       ref={rootContainerRef}
       style={sessionCssVars}
-      className="live-session-scalable lg:h-full flex flex-col gap-1.5 lg:overflow-hidden"
+      className={`live-session-scalable lg:h-full flex flex-col gap-1.5 ${
+        myobluePanelCollapsed ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
+      }`}
     >
-      {/* Slim Workspace Customization Toolbar: Window Sizing, Font Scale & Heart Pin Lock */}
-      <div className="ls-no-scale shrink-0 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px]">
-        <div className="hidden lg:flex items-center gap-2 text-slate-500">
-          <span>Тяните границы окон мышкой или трекпадом для изменения размера</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 ml-auto">
-          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-1.5 py-0.5">
-            <Type className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span className="text-slate-500 mr-0.5 hidden sm:inline">Шрифт:</span>
-            <button
-              type="button"
-              disabled={effectiveFontScale <= 0.85}
-              onClick={() => updateSessionFontScale(effectiveFontScale - 0.05)}
-              title="Уменьшить шрифт"
-              className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-            >
-              <Minus className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => updateSessionFontScale(1)}
-              title="Нажмите, чтобы вернуть масштаб шрифта 100%"
-              className="min-w-[38px] text-center font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums cursor-pointer"
-            >
-              {Math.round(effectiveFontScale * 100)}%
-            </button>
-            <button
-              type="button"
-              disabled={effectiveFontScale >= 1.5}
-              onClick={() => updateSessionFontScale(effectiveFontScale + 0.05)}
-              title="Увеличить шрифт"
-              className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setHeartLocked((v) => !v)}
-            title={
-              heartLocked
-                ? 'Разблокировать сердечко, чтобы перетащить его в удобное место на силуэте'
-                : 'Зафиксировать сердечко на выбранном месте для всех новых сессий'
-            }
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer whitespace-nowrap transition-colors ${
-              heartLocked
-                ? 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-            }`}
-          >
-            {heartLocked ? (
-              <>
-                <Move className="w-3 h-3 text-rose-500" />
-                <span>Переместить сердце</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-3 h-3" />
-                <span>Зафиксировать сердце</span>
-              </>
-            )}
-          </button>
-
-          {layoutDirty && (
-            <button
-              type="button"
-              onClick={() => {
-                setLayoutPrefs(DEFAULT_LAYOUT_PREFS);
-                onExternalFontScaleChange?.(DEFAULT_LAYOUT_PREFS.fontScale);
-              }}
-              title="Сбросить размеры окон и масштаб шрифта по умолчанию"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Сбросить окна</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="ls-scale-area flex-1 min-h-0 flex flex-col gap-2.5 lg:gap-0">
-      {/* UPPER BAND: Left Session Controls · Center Upper Limb Load Silhouette · Right BLE & Winch */}
+      <div
+        className={`ls-scale-area ${
+          myobluePanelCollapsed ? 'flex-1 min-h-0' : 'lg:min-h-full'
+        } flex flex-col gap-2.5 lg:gap-0`}
+      >
+      {/* UPPER BAND: Left Resizable & Collapsible Cards · Center Silhouette · Right Sensors & 220V Winch */}
       <div
         ref={upperBandRef}
-        className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2.5 lg:gap-0 items-stretch"
+        className={`flex-1 min-h-0 ${
+          myobluePanelCollapsed ? '' : 'lg:min-h-[460px]'
+        } flex flex-col lg:flex-row gap-2.5 lg:gap-0 items-stretch`}
       >
-        {/* LEFT COLUMN: Client, Program/Exercise & Active Timer/Transport */}
-        <div className="w-full lg:w-[var(--ls-left-w)] lg:shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between gap-2 min-h-0 overflow-y-auto">
-          <div className="space-y-2">
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block text-[11px] font-medium text-slate-500">Клиент сессии</label>
-                <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 p-0.5 text-[11px]">
+        {/* LEFT COLUMN: 4 Separated, Collapsible & Resizable Cards */}
+        <div
+          className={`w-full ${
+            expandedLeftCount === 0 ? 'lg:w-[220px]' : 'lg:w-[var(--ls-left-w)]'
+          } lg:shrink-0 flex flex-col gap-2 lg:gap-0 min-h-0 lg:overflow-y-auto pr-0.5`}
+        >
+          {/* BLOCK 1: Клиент сессии */}
+          <div
+            className={`${
+              clientCollapsed
+                ? 'shrink-0'
+                : expandedLeftCount === 1
+                ? 'lg:flex-1 lg:min-h-[var(--ls-left-client-h)]'
+                : 'lg:h-[var(--ls-left-client-h)] lg:shrink-0'
+            } rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-2 overflow-y-auto`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => toggleBlockCollapsed('client')}
+                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group"
+                title={clientCollapsed ? 'Развернуть блок «Клиент сессии»' : 'Свернуть блок «Клиент сессии»'}
+              >
+                {clientCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+                  {clientCollapsed && activeClient
+                    ? `Клиент: ${activeClient.name}`
+                    : 'Клиент сессии'}
+                </span>
+              </button>
+              {!clientCollapsed && (
+                <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 p-0.5 text-[11px] shrink-0">
                   <button
                     type="button"
                     onClick={() => handleToggleClientGender('male')}
@@ -1826,397 +2154,694 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                     Жен
                   </button>
                 </div>
-              </div>
-              <select
-                value={selectedClientId}
-                disabled={sessionActive}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedClientId(nextId);
-                  const cl = clients.find((c) => c.id === nextId);
-                  if (cl) {
-                    setSessionStudioId(cl.studioId || currentUser.studioId || studios[0]?.id || '');
-                    if (currentUser.role !== 'trainer') {
-                      setSessionTrainerId(
-                        cl.assignedTrainerId ||
-                          activeTrainers.find((t) => t.studioId === cl.studioId)?.id ||
-                          currentUser.id
-                      );
-                    }
-                  }
-                  setAssignTrainerAndStudio(false);
-                }}
-                className="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
-              >
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+              )}
             </div>
 
-            {/* Studio & Trainer selectors for conducting sessions in another studio / with a new trainer */}
-            <div className="grid grid-cols-2 gap-1.5">
-              <div>
-                <label className="block text-[10px] font-medium text-slate-500 mb-0.5">Студия</label>
+            {!clientCollapsed && (
+              <>
                 <select
-                  value={sessionStudioId}
+                  value={selectedClientId}
                   disabled={sessionActive}
                   onChange={(e) => {
-                    const nextStId = e.target.value;
-                    setSessionStudioId(nextStId);
-                    if (currentUser.role !== 'trainer') {
-                      const curT = activeTrainers.find((t) => t.id === sessionTrainerId);
-                      if (!curT || curT.studioId !== nextStId) {
-                        const studioTrainer = activeTrainers.find((t) => t.studioId === nextStId);
-                        if (studioTrainer) setSessionTrainerId(studioTrainer.id);
+                    const nextId = e.target.value;
+                    setSelectedClientId(nextId);
+                    const cl = clients.find((c) => c.id === nextId);
+                    if (cl) {
+                      setSessionStudioId(cl.studioId || currentUser.studioId || studios[0]?.id || '');
+                      if (currentUser.role !== 'trainer') {
+                        setSessionTrainerId(
+                          cl.assignedTrainerId ||
+                            activeTrainers.find((t) => t.studioId === cl.studioId)?.id ||
+                            currentUser.id
+                        );
                       }
                     }
+                    setAssignTrainerAndStudio(false);
                   }}
-                  className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
+                  className="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
                 >
-                  {studios.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
+                  {clients.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-medium text-slate-500 mb-0.5">Тренер</label>
-                {currentUser.role === 'trainer' ? (
-                  <div className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 truncate">
-                    {currentUser.name}
-                  </div>
-                ) : (
-                  <select
-                    value={sessionTrainerId}
-                    disabled={sessionActive}
-                    onChange={(e) => setSessionTrainerId(e.target.value)}
-                    className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
-                  >
-                    {!activeTrainers.some((t) => t.id === sessionTrainerId) && (
-                      <option value={currentUser.id}>{currentUser.name}</option>
-                    )}
-                    {activeTrainers.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            </div>
 
-            {isCrossStudioOrNewTrainer && (
-              <div className="p-2 rounded-lg bg-cyan-50/70 dark:bg-cyan-950/30 border border-cyan-200 dark:border-cyan-800/60 text-[10px] space-y-1">
-                <div className="font-semibold text-cyan-800 dark:text-cyan-200">
-                  Занятие с новым тренером / в другой студии
-                </div>
-                {sessionTrainer.role === 'trainer' && (
-                  <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">Студия</label>
+                    <select
+                      value={sessionStudioId}
                       disabled={sessionActive}
-                      checked={assignTrainerAndStudio}
-                      onChange={(e) => setAssignTrainerAndStudio(e.target.checked)}
-                      className="rounded border-slate-300"
-                    />
-                    <span>Закрепить клиента за тренером и студией</span>
-                  </label>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectionMode('program');
-                  setExerciseIndex(0);
-                }}
-                className={`py-1 text-[11px] font-medium rounded-md cursor-pointer truncate px-1 ${
-                  selectionMode === 'program'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500'
-                }`}
-              >
-                Программа
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectionMode('exercise');
-                  setExerciseIndex(0);
-                }}
-                className={`py-1 text-[11px] font-medium rounded-md cursor-pointer truncate px-1 ${
-                  selectionMode === 'exercise'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500'
-                }`}
-              >
-                Упражнение
-              </button>
-            </div>
-
-            {selectionMode === 'program' ? (
-              <div className="space-y-1.5">
-                <select
-                  value={selectedProgramId}
-                  onChange={(e) => {
-                    setSelectedProgramId(e.target.value);
-                    setExerciseIndex(0);
-                  }}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  {programs.map((p) => {
-                    const pExs = p.exerciseIds
-                      .map((id) => exercises.find((ex) => ex.id === id))
-                      .filter((ex): ex is Exercise => Boolean(ex));
-                    const pDiff = computeProgramDifficulty(pExs);
-                    return (
-                      <option key={p.id} value={p.id}>
-                        {p.title} ({p.exerciseIds.length} упр. · {pDiff.avg.toFixed(1)}★)
-                      </option>
-                    );
-                  })}
-                </select>
-                {queueExercises.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 px-1">
-                    <DifficultyStars
-                      value={computeProgramDifficulty(queueExercises).avg}
-                      size="xs"
-                      showNumeric
-                      showLabel
-                    />
-                    <div className="flex flex-wrap items-center gap-1">
-                      {queueExercises.map((ex, idx) => (
-                        <button
-                          key={`${ex.id}-${idx}`}
-                          type="button"
-                          onClick={() => {
-                            resetForExerciseAtIndex(idx);
-                            setExerciseState('idle');
-                          }}
-                          title={`${ex.title} · ${inferExerciseDifficulty(ex)}/5★`}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
-                            idx === exerciseIndex
-                              ? 'border-cyan-500 bg-cyan-500/10 font-semibold text-cyan-700 dark:text-cyan-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:opacity-80'
-                          }`}
-                        >
-                          <span>{idx + 1}</span>
-                          <span>·</span>
-                          <span>{inferExerciseDifficulty(ex)}★</span>
-                        </button>
+                      onChange={(e) => {
+                        const nextStId = e.target.value;
+                        setSessionStudioId(nextStId);
+                        if (currentUser.role !== 'trainer') {
+                          const curT = activeTrainers.find((t) => t.id === sessionTrainerId);
+                          if (!curT || curT.studioId !== nextStId) {
+                            const studioTrainer = activeTrainers.find((t) => t.studioId === nextStId);
+                            if (studioTrainer) setSessionTrainerId(studioTrainer.id);
+                          }
+                        }
+                      }}
+                      className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
+                    >
+                      {studios.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
                       ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">Тренер</label>
+                    {currentUser.role === 'trainer' ? (
+                      <div className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 truncate">
+                        {currentUser.name}
+                      </div>
+                    ) : (
+                      <select
+                        value={sessionTrainerId}
+                        disabled={sessionActive}
+                        onChange={(e) => setSessionTrainerId(e.target.value)}
+                        className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
+                      >
+                        {!activeTrainers.some((t) => t.id === sessionTrainerId) && (
+                          <option value={currentUser.id}>{currentUser.name}</option>
+                        )}
+                        {activeTrainers.map((t) => (
+                          <option key={t.id} value={t.id}>{t.name}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                {isCrossStudioOrNewTrainer && (
+                  <div className="p-2 rounded-lg bg-cyan-50/70 dark:bg-cyan-950/30 border border-cyan-200 dark:border-cyan-800/60 text-[10px] space-y-1">
+                    <div className="font-semibold text-cyan-800 dark:text-cyan-200">
+                      Занятие с новым тренером / в другой студии
                     </div>
+                    {sessionTrainer.role === 'trainer' && (
+                      <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={sessionActive}
+                          checked={assignTrainerAndStudio}
+                          onChange={(e) => setAssignTrainerAndStudio(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>Закрепить клиента за тренером и студией</span>
+                      </label>
+                    )}
                   </div>
                 )}
-              </div>
-            ) : (
-              <select
-                value={selectedExerciseId}
-                onChange={(e) => {
-                  setSelectedExerciseId(e.target.value);
-                  setExerciseIndex(0);
-                }}
-                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                {exercises.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    {ex.title} ({ex.category} · {inferExerciseDifficulty(ex)}★)
-                  </option>
-                ))}
-              </select>
+              </>
             )}
           </div>
 
-          {currentExercise && (
-            <div className="flex-1 min-h-0 flex flex-col justify-between p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 gap-2">
-              <div className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                      <span className="truncate">
-                        Упр. {exerciseIndex + 1}/{queueExercises.length} · {currentExercise.category}
-                      </span>
-                      <DifficultyStars
-                        value={inferExerciseDifficulty(currentExercise)}
-                        size="xs"
-                      />
-                    </div>
-                    <div className="font-display text-sm font-semibold mt-0.5 leading-snug line-clamp-2">
-                      {currentExercise.title}
-                    </div>
+          {/* HORIZONTAL RESIZE HANDLE: Клиент сессии */}
+          {!clientCollapsed ? (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              title="Потяните границу, чтобы изменить высоту блока «Клиент сессии» (двойной клик — сброс)"
+              onPointerDown={(e) => startPanelResize('leftClient', e)}
+              onDoubleClick={() =>
+                setLayoutPrefs((prev) => ({
+                  ...prev,
+                  leftClientHeightPx: DEFAULT_LAYOUT_PREFS.leftClientHeightPx,
+                }))
+              }
+              className="hidden lg:flex h-2 shrink-0 cursor-row-resize items-center justify-center group select-none touch-none"
+            >
+              <div
+                className={`h-0.5 w-12 rounded-full transition-colors ${
+                  activeResize === 'leftClient'
+                    ? 'bg-cyan-500'
+                    : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
+                }`}
+              />
+            </div>
+          ) : (
+            <div className="hidden lg:block h-1.5 shrink-0" />
+          )}
+
+          {/* BLOCK 2: Управление таймером */}
+          <div
+            className={`${
+              timerCollapsed
+                ? 'shrink-0'
+                : expandedLeftCount === 1
+                ? 'lg:flex-1 lg:min-h-[var(--ls-left-timer-h)]'
+                : 'lg:h-[var(--ls-left-timer-h)] lg:shrink-0'
+            } rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 flex flex-col justify-between gap-2 overflow-y-auto`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => toggleBlockCollapsed('timer')}
+                className="flex items-start gap-1.5 min-w-0 text-left cursor-pointer group"
+                title={timerCollapsed ? 'Развернуть блок «Управление таймером»' : 'Свернуть блок «Управление таймером»'}
+              >
+                {timerCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 mt-0.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 truncate">
+                    Управление таймером
                   </div>
-                  <div className="text-right shrink-0">
-                    <div
-                      className={`font-mono text-2xl font-bold tabular-nums leading-none ${
-                        timerExpired
-                          ? 'text-rose-600 dark:text-rose-400 animate-pulse'
-                          : exerciseRemainingSec <= 10 && exerciseState === 'running'
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-cyan-700 dark:text-cyan-400'
-                      }`}
-                    >
-                      {formatTimer(exerciseRemainingSec)}
-                    </div>
+                  {!timerCollapsed && (
                     <div className="text-[10px] font-mono text-slate-500 mt-0.5 tabular-nums">
                       Прошло: {formatTimer(exerciseElapsedSec)} · Цель: {formatTimer(exerciseTargetSec)}
                     </div>
-                  </div>
-                </div>
-
-                {/* Countdown Timer Setup Controls */}
-                <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 space-y-1.5">
-                  <div className="flex items-center justify-between gap-1 text-[10px]">
-                    <span className="font-medium text-slate-500">Таймер обратного отсчёта</span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => applyTimerDuration(exerciseTargetSec - 15)}
-                        className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        title="Уменьшить время на 15 сек"
-                      >
-                        −15с
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyTimerDuration(exerciseTargetSec + 15)}
-                        className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        title="Увеличить время на 15 сек"
-                      >
-                        +15с
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExerciseState('idle');
-                          setExerciseElapsedSec(0);
-                          setExerciseRemainingSec(exerciseTargetSec);
-                          setTimerExpired(false);
-                        }}
-                        className="p-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        title="Сбросить отсчёт к выставленному времени"
-                      >
-                        <RotateCcw className="w-3 h-3 text-slate-500" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1 text-[11px] font-mono">
-                      <input
-                        type="number"
-                        aria-label="Минуты таймера"
-                        min={0}
-                        max={60}
-                        value={Math.floor(exerciseTargetSec / 60)}
-                        onChange={(e) => {
-                          const mins = Math.max(0, Math.min(60, Number(e.target.value) || 0));
-                          const secs = exerciseTargetSec % 60;
-                          applyTimerDuration(mins * 60 + secs);
-                        }}
-                        className="w-11 px-1.5 py-0.5 text-center rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold tabular-nums"
-                      />
-                      <span className="text-slate-400 font-bold">:</span>
-                      <input
-                        type="number"
-                        aria-label="Секунды таймера"
-                        min={0}
-                        max={59}
-                        value={exerciseTargetSec % 60}
-                        onChange={(e) => {
-                          const secs = Math.max(0, Math.min(59, Number(e.target.value) || 0));
-                          const mins = Math.floor(exerciseTargetSec / 60);
-                          applyTimerDuration(mins * 60 + secs);
-                        }}
-                        className="w-11 px-1.5 py-0.5 text-center rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold tabular-nums"
-                      />
-                    </div>
-                    <div className="flex items-center gap-1">
-                      {[60, 120, 180, 300].map((sec) => (
-                        <button
-                          key={sec}
-                          type="button"
-                          onClick={() => applyTimerDuration(sec)}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
-                            exerciseTargetSec === sec
-                              ? 'border-cyan-500 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-semibold'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {Math.floor(sec / 60)}:00
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {timerExpired && (
-                    <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[10px] font-medium text-rose-700 dark:text-rose-300">
-                      <span>Время вышло (00:00)</span>
-                      <button
-                        type="button"
-                        onClick={() => applyTimerDuration(exerciseTargetSec + 30)}
-                        className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] cursor-pointer"
-                      >
-                        +30с
-                      </button>
-                    </div>
                   )}
                 </div>
-
-                <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                  Углы: {currentExercise.limbAngles.wrists} · {currentExercise.limbAngles.ankles}
-                </div>
+              </button>
+              <div
+                className={`font-mono ${
+                  timerCollapsed ? 'text-sm' : 'text-2xl'
+                } font-bold tabular-nums leading-none shrink-0 ${
+                  timerExpired
+                    ? 'text-rose-600 dark:text-rose-400 animate-pulse'
+                    : exerciseRemainingSec <= 10 && exerciseState === 'running'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-cyan-700 dark:text-cyan-400'
+                }`}
+              >
+                {formatTimer(exerciseRemainingSec)}
               </div>
+            </div>
 
-              <div className="space-y-1.5">
-                <div className="grid grid-cols-2 gap-1.5">
-                  {exerciseState === 'idle' ? (
+            {!timerCollapsed && (
+              <>
+                <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-1 text-[11px] font-mono">
+                    <input
+                      type="number"
+                      aria-label="Минуты таймера"
+                      min={0}
+                      max={60}
+                      value={Math.floor(exerciseTargetSec / 60)}
+                      onChange={(e) => {
+                        const mins = Math.max(0, Math.min(60, Number(e.target.value) || 0));
+                        const secs = exerciseTargetSec % 60;
+                        applyTimerDuration(mins * 60 + secs);
+                      }}
+                      className="w-10 px-1 py-0.5 text-center rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold tabular-nums"
+                    />
+                    <span className="text-slate-400 font-bold">:</span>
+                    <input
+                      type="number"
+                      aria-label="Секунды таймера"
+                      min={0}
+                      max={59}
+                      value={exerciseTargetSec % 60}
+                      onChange={(e) => {
+                        const secs = Math.max(0, Math.min(59, Number(e.target.value) || 0));
+                        const mins = Math.floor(exerciseTargetSec / 60);
+                        applyTimerDuration(mins * 60 + secs);
+                      }}
+                      className="w-10 px-1 py-0.5 text-center rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold tabular-nums"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px]">
                     <button
                       type="button"
-                      onClick={handleStartExercise}
-                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-medium hover:bg-emerald-500 cursor-pointer whitespace-nowrap"
+                      onClick={() => applyTimerDuration(exerciseTargetSec - 15)}
+                      className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title="Уменьшить время на 15 сек"
                     >
-                      <Play className="w-3.5 h-3.5 shrink-0" />
-                      <span>Начать</span>
+                      −15с
                     </button>
-                  ) : (
                     <button
                       type="button"
-                      onClick={handlePauseToggle}
-                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-medium hover:bg-amber-500 cursor-pointer whitespace-nowrap"
+                      onClick={() => applyTimerDuration(exerciseTargetSec + 15)}
+                      className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title="Увеличить время на 15 сек"
                     >
-                      <Pause className="w-3.5 h-3.5 shrink-0" />
-                      <span>{exerciseState === 'running' ? 'Пауза' : 'Продолжить'}</span>
+                      +15с
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExerciseState('idle');
+                        setExerciseElapsedSec(0);
+                        setExerciseRemainingSec(exerciseTargetSec);
+                        setTimerExpired(false);
+                      }}
+                      className="p-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title="Сбросить отсчёт к выставленному времени"
+                    >
+                      <RotateCcw className="w-3 h-3 text-slate-500" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-1">
+                  {[60, 120, 180, 300].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => applyTimerDuration(sec)}
+                      className={`flex-1 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                        exerciseTargetSec === sec
+                          ? 'border-cyan-500 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-semibold'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {Math.floor(sec / 60)}:00
+                    </button>
+                  ))}
+                </div>
+
+                {timerExpired && (
+                  <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                    <span>Время вышло (00:00)</span>
+                    <button
+                      type="button"
+                      onClick={() => applyTimerDuration(exerciseTargetSec + 30)}
+                      className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] cursor-pointer"
+                    >
+                      +30с
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {exerciseState === 'idle' ? (
+                      <button
+                        type="button"
+                        onClick={handleStartExercise}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-medium hover:bg-emerald-500 cursor-pointer whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5 shrink-0" />
+                        <span>Начать</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handlePauseToggle}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-medium hover:bg-amber-500 cursor-pointer whitespace-nowrap"
+                      >
+                        <Pause className="w-3.5 h-3.5 shrink-0" />
+                        <span>{exerciseState === 'running' ? 'Пауза' : 'Продолжить'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleNextExercise}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                      <span>Следующее</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCompleteExercise}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Завершить</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFinishSessionClick}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-[11px] font-medium hover:bg-slate-800 dark:hover:bg-cyan-500 cursor-pointer whitespace-nowrap"
+                    >
+                      <Flag className="w-3.5 h-3.5 shrink-0" />
+                      <span>Окончить</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* HORIZONTAL RESIZE HANDLE: Управление таймером */}
+          {!timerCollapsed ? (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              title="Потяните границу, чтобы изменить высоту блока «Управление таймером» (двойной клик — сброс)"
+              onPointerDown={(e) => startPanelResize('leftTimer', e)}
+              onDoubleClick={() =>
+                setLayoutPrefs((prev) => ({
+                  ...prev,
+                  leftTimerHeightPx: DEFAULT_LAYOUT_PREFS.leftTimerHeightPx,
+                }))
+              }
+              className="hidden lg:flex h-2 shrink-0 cursor-row-resize items-center justify-center group select-none touch-none"
+            >
+              <div
+                className={`h-0.5 w-12 rounded-full transition-colors ${
+                  activeResize === 'leftTimer'
+                    ? 'bg-cyan-500'
+                    : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
+                }`}
+              />
+            </div>
+          ) : (
+            <div className="hidden lg:block h-1.5 shrink-0" />
+          )}
+
+          {/* BLOCK 3: Упражнение (программа) + Стойки и углы */}
+          <div
+            className={`${
+              exerciseCollapsed
+                ? 'shrink-0'
+                : expandedLeftCount === 1
+                ? 'lg:flex-1 lg:min-h-[var(--ls-left-ex-h)]'
+                : 'lg:h-[var(--ls-left-ex-h)] lg:shrink-0'
+            } rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-2 overflow-y-auto`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => toggleBlockCollapsed('exercise')}
+                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group"
+                title={
+                  exerciseCollapsed
+                    ? 'Развернуть блок «Упражнение (программа)»'
+                    : 'Свернуть блок «Упражнение (программа)»'
+                }
+              >
+                {exerciseCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 truncate">
+                  {exerciseCollapsed && currentExercise
+                    ? `Упр: ${currentExercise.title}`
+                    : 'Упражнение (программа)'}
+                </span>
+              </button>
+              {exerciseCollapsed && currentExercise && (
+                <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                  {exerciseIndex + 1}/{queueExercises.length}
+                </span>
+              )}
+            </div>
+
+            {!exerciseCollapsed && (
+              <>
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
                   <button
                     type="button"
-                    onClick={handleNextExercise}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    onClick={() => {
+                      setSelectionMode('program');
+                      setExerciseIndex(0);
+                    }}
+                    className={`py-1 text-[11px] font-medium rounded-md cursor-pointer truncate px-1 ${
+                      selectionMode === 'program'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
                   >
-                    <SkipForward className="w-3.5 h-3.5 shrink-0" />
-                    <span>Следующее</span>
+                    Программа
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectionMode('exercise');
+                      setExerciseIndex(0);
+                    }}
+                    className={`py-1 text-[11px] font-medium rounded-md cursor-pointer truncate px-1 ${
+                      selectionMode === 'exercise'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Упражнение
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleCompleteExercise}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                {selectionMode === 'program' ? (
+                  <div className="space-y-1.5">
+                    <select
+                      value={selectedProgramId}
+                      onChange={(e) => {
+                        setSelectedProgramId(e.target.value);
+                        setExerciseIndex(0);
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      {programs.map((p) => {
+                        const pExs = p.exerciseIds
+                          .map((id) => exercises.find((ex) => ex.id === id))
+                          .filter((ex): ex is Exercise => Boolean(ex));
+                        const pDiff = computeProgramDifficulty(pExs);
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {p.title} ({p.exerciseIds.length} упр. · {pDiff.avg.toFixed(1)}★)
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {queueExercises.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 px-1">
+                        <DifficultyStars
+                          value={computeProgramDifficulty(queueExercises).avg}
+                          size="xs"
+                          showNumeric
+                          showLabel
+                        />
+                        <div className="flex flex-wrap items-center gap-1">
+                          {queueExercises.map((ex, idx) => (
+                            <button
+                              key={`${ex.id}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                resetForExerciseAtIndex(idx);
+                                setExerciseState('idle');
+                              }}
+                              title={`${ex.title} · ${inferExerciseDifficulty(ex)}/5★`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                                idx === exerciseIndex
+                                  ? 'border-cyan-500 bg-cyan-500/10 font-semibold text-cyan-700 dark:text-cyan-300'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:opacity-80'
+                              }`}
+                            >
+                              <span>{idx + 1}</span>
+                              <span>·</span>
+                              <span>{inferExerciseDifficulty(ex)}★</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <select
+                    value={selectedExerciseId}
+                    onChange={(e) => {
+                      setSelectedExerciseId(e.target.value);
+                      setExerciseIndex(0);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>Завершить</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleFinishSessionClick}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-[11px] font-medium hover:bg-slate-800 dark:hover:bg-cyan-500 cursor-pointer whitespace-nowrap"
-                  >
-                    <Flag className="w-3.5 h-3.5 shrink-0" />
-                    <span>Окончить</span>
-                  </button>
-                </div>
-              </div>
+                    {exercises.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.title} ({ex.category} · {inferExerciseDifficulty(ex)}★)
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {currentExercise && (
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                          <span className="truncate font-medium">
+                            Упр. {exerciseIndex + 1}/{queueExercises.length} · {currentExercise.category}
+                          </span>
+                          <DifficultyStars
+                            value={inferExerciseDifficulty(currentExercise)}
+                            size="xs"
+                          />
+                        </div>
+                        <div className="font-display text-sm font-semibold mt-0.5 leading-snug">
+                          {currentExercise.title}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowExerciseOverview((v) => !v)}
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <span>{showExerciseOverview ? 'Свернуть' : 'Обзор'}</span>
+                        {showExerciseOverview ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+
+                    {showExerciseOverview && (
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 space-y-2 text-[11px]">
+                        <p className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                          {currentExercise.instructions}
+                        </p>
+
+                        {currentExercise.targetMuscles?.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {currentExercise.targetMuscles.map((m) => (
+                              <span
+                                key={m}
+                                className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-200/70 dark:border-cyan-800/60 text-[10px] text-cyan-800 dark:text-cyan-300"
+                              >
+                                {m}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* 5x3 Таблица по углам и стойкам конечностей (как в базе упражнений) */}
+                        {currentExerciseLimbMatrix && (
+                          <div className="space-y-1">
+                            <div className="font-semibold text-[10px] text-slate-600 dark:text-slate-300">
+                              Углы конечности (стойки и углы):
+                            </div>
+                            <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                              <table className="w-full text-[10px] border-collapse">
+                                <thead>
+                                  <tr className="bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-left">
+                                    <th className="px-2 py-1 font-semibold">Конечность</th>
+                                    <th className="px-2 py-1 font-semibold text-center">Стойка</th>
+                                    <th className="px-2 py-1 font-semibold text-center">Угол</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                                  {EXERCISE_LIMB_ROWS.map((row) => {
+                                    const cell = currentExerciseLimbMatrix[row.key];
+                                    return (
+                                      <tr key={row.key}>
+                                        <td className="px-2 py-1 font-medium text-slate-700 dark:text-slate-200">
+                                          {row.label}
+                                        </td>
+                                        <td className="px-2 py-1 text-center font-mono tabular-nums font-semibold">
+                                          {cell.stand}
+                                        </td>
+                                        <td className="px-2 py-1 text-center font-mono tabular-nums font-semibold">
+                                          {cell.angle}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {currentExercise.exerciseType && (
+                          <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                            <span className="font-semibold">Тип:</span> {currentExercise.exerciseType} · Реком. нагрузка{' '}
+                            {currentExercise.recommendedLoadPct}%
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* HORIZONTAL RESIZE HANDLE: Упражнение (программа) */}
+          {!exerciseCollapsed ? (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              title="Потяните границу, чтобы изменить высоту блока «Упражнение (программа)» (двойной клик — сброс)"
+              onPointerDown={(e) => startPanelResize('leftExercise', e)}
+              onDoubleClick={() =>
+                setLayoutPrefs((prev) => ({
+                  ...prev,
+                  leftExerciseHeightPx: DEFAULT_LAYOUT_PREFS.leftExerciseHeightPx,
+                }))
+              }
+              className="hidden lg:flex h-2 shrink-0 cursor-row-resize items-center justify-center group select-none touch-none"
+            >
+              <div
+                className={`h-0.5 w-12 rounded-full transition-colors ${
+                  activeResize === 'leftExercise'
+                    ? 'bg-cyan-500'
+                    : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
+                }`}
+              />
+            </div>
+          ) : (
+            <div className="hidden lg:block h-1.5 shrink-0" />
+          )}
+
+          {/* BLOCK 4: Заметки */}
+          <div
+            className={`${
+              notesCollapsed
+                ? 'shrink-0'
+                : expandedLeftCount === 1
+                ? 'lg:flex-1 lg:min-h-[var(--ls-left-notes-h)]'
+                : 'lg:h-[var(--ls-left-notes-h)] lg:shrink-0'
+            } rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 flex flex-col gap-1.5 min-h-0`}
+          >
+            <button
+              type="button"
+              onClick={() => toggleBlockCollapsed('notes')}
+              className="flex items-center justify-between gap-1.5 w-full text-left cursor-pointer group shrink-0"
+              title={notesCollapsed ? 'Развернуть блок «Заметки»' : 'Свернуть блок «Заметки»'}
+            >
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 truncate">
+                {notesCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <span className="truncate">
+                  Заметки в отчёт ({completedExercises.length} упр. оценено)
+                </span>
+              </span>
+              {notesCollapsed && sessionNotes.trim() && (
+                <span className="text-[10px] text-cyan-600 dark:text-cyan-400 shrink-0">есть</span>
+              )}
+            </button>
+            {!notesCollapsed && (
+              <textarea
+                placeholder="Самочувствие клиента, акценты по тяге..."
+                value={sessionNotes}
+                onChange={(e) => setSessionNotes(e.target.value)}
+                className="flex-1 min-h-[44px] w-full px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 resize-none"
+              />
+            )}
+          </div>
+
+          {/* HORIZONTAL RESIZE HANDLE: Заметки */}
+          {!notesCollapsed && (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              title="Потяните границу, чтобы изменить высоту блока «Заметки» (двойной клик — сброс)"
+              onPointerDown={(e) => startPanelResize('leftNotes', e)}
+              onDoubleClick={() =>
+                setLayoutPrefs((prev) => ({
+                  ...prev,
+                  leftNotesHeightPx: DEFAULT_LAYOUT_PREFS.leftNotesHeightPx,
+                }))
+              }
+              className="hidden lg:flex h-2 shrink-0 cursor-row-resize items-center justify-center group select-none touch-none"
+            >
+              <div
+                className={`h-0.5 w-12 rounded-full transition-colors ${
+                  activeResize === 'leftNotes'
+                    ? 'bg-cyan-500'
+                    : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
+                }`}
+              />
             </div>
           )}
         </div>
@@ -2245,9 +2870,21 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
         <div className="flex-1 min-w-0 lg:min-w-[260px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 flex flex-col justify-between min-h-0 relative">
           <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-              <h3 className="font-display text-sm sm:text-base font-semibold">
-                Тензодатчики конечностей
-              </h3>
+              <button
+                type="button"
+                onClick={() => toggleBlockCollapsed('silhouette')}
+                className="inline-flex items-center gap-1.5 text-left cursor-pointer group"
+                title={silhouetteCollapsed ? 'Развернуть силуэт нагрузки' : 'Свернуть силуэт нагрузки'}
+              >
+                {silhouetteCollapsed ? (
+                  <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-4 h-4 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <h3 className="font-display text-sm sm:text-base font-semibold">
+                  Тензодатчики конечностей
+                </h3>
+              </button>
               <span className="text-xs text-slate-500">
                 Симметрия: <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">{symmetryPct}%</span>
               </span>
@@ -2255,45 +2892,58 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                 Сессия: {formatTimer(sessionElapsedSec)}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleResetSilhouetteMinMax}
-                title="Сбросить минимальные и максимальные показания датчиков на силуэте"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Сброс мин/макс</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setHeartLocked((v) => !v)}
-                title={
-                  heartLocked
-                    ? 'Передвинуть сердечко на схеме'
-                    : 'Зафиксировать позицию сердечка'
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                  heartLocked
-                    ? 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                {heartLocked ? <Unlock className="w-3 h-3 text-rose-500" /> : <Lock className="w-3 h-3" />}
-                <span>{heartLocked ? 'Сердце' : 'Зафиксировать'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPinTuner((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Подровнять</span>
-              </button>
-            </div>
+            {!silhouetteCollapsed ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleResetSilhouetteMinMax}
+                  title="Сбросить минимальные и максимальные показания датчиков на силуэте"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Сброс мин/макс</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHeartLocked((v) => !v)}
+                  title={
+                    heartLocked
+                      ? 'Передвинуть сердечко на схеме'
+                      : 'Зафиксировать позицию сердечка'
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                    heartLocked
+                      ? 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {heartLocked ? <Unlock className="w-3 h-3 text-rose-500" /> : <Lock className="w-3 h-3" />}
+                  <span>{heartLocked ? 'Сердце' : 'Зафиксировать'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPinTuner((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Подровнять</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
+                <span className="font-semibold text-cyan-700 dark:text-cyan-300">
+                  {telemetry.totalWinchKg.toFixed(1)} / {safeTargetWinchKg} кг ({loadPct}%)
+                </span>
+                {telemetry.heartRateBpm > 0 && (
+                  <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                    ♥ {telemetry.heartRateBpm} уд/м
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
-          {showPinTuner && (
+          {!silhouetteCollapsed && showPinTuner && (
             <div className="lg:absolute lg:top-11 lg:right-3 lg:z-20 lg:w-76 my-2 lg:my-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs space-y-2 shadow-lg">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium">Позиция меток (%) · сохраняется</span>
@@ -2423,6 +3073,16 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                   maxBpm={
                     activeSilhouetteAcc.hasHr && activeSilhouetteAcc.maxHr > 0
                       ? Math.round(activeSilhouetteAcc.maxHr)
+                      : undefined
+                  }
+                  exerciseMinBpm={
+                    exAccRef.current.hasHr && Number.isFinite(exAccRef.current.minHr)
+                      ? Math.round(exAccRef.current.minHr)
+                      : undefined
+                  }
+                  exerciseMaxBpm={
+                    exAccRef.current.hasHr && exAccRef.current.maxHr > 0
+                      ? Math.round(exAccRef.current.maxHr)
                       : undefined
                   }
                 />
@@ -2609,7 +3269,9 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                   >
                     <AlertTriangle className="w-3 h-3 shrink-0" />
                     <span>
-                      {loadStatus === 'danger'
+                      {limitExceeded
+                        ? `Достигнут лимит (${parsedExerciseLimitKg} кг)!`
+                        : loadStatus === 'danger'
                         ? 'Целевая тяга достигнута!'
                         : 'Приближение к целевой тяге'}
                     </span>
@@ -2653,376 +3315,680 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
           />
         </div>
 
-        {/* RIGHT COLUMN: Compact BLE Devices + Target/Live Winch Controls */}
-        <div className="w-full lg:w-[var(--ls-right-w)] lg:shrink-0 flex flex-col gap-2 min-h-0 overflow-y-auto">
-          {/* Real Hardware Sensors (BLE / USB Serial / Wi-Fi WS) */}
-          <div className="shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                Реальные датчики (Штатный BT / BLE / USB)
+        {/* RIGHT COLUMN: Collapsible Sensors · Target Tension · 220V Winch Control */}
+        <div className="w-full lg:w-[var(--ls-right-w)] lg:shrink-0 flex flex-col gap-2 min-h-0 overflow-y-auto pr-0.5">
+          {/* Sensors Card (Tiles Only when expanded, slim toggle header) */}
+          <div className="shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-2">
+            <button
+              type="button"
+              onClick={() => toggleBlockCollapsed('sensors')}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
+              title={sensorsCollapsed ? 'Развернуть датчики' : 'Свернуть датчики'}
+            >
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {sensorsCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <span>Датчики</span>
               </span>
-              <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
-                {equipment[0] && (
-                  <button
-                    type="button"
-                    disabled={sensorBusyId !== null}
-                    onClick={() => {
-                      const nextDisconnected = equipment.find((e) => !e.connected) || equipment[0];
-                      setNativePickerTarget({ device: nextDisconnected });
-                    }}
-                    title="Подключить датчик через штатный Bluetooth ПК (Windows / macOS) или смартфона Android"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-500/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap"
-                  >
-                    <Bluetooth className="w-3 h-3" />
-                    <span>Штатный BT</span>
-                  </button>
-                )}
-                {!wahooConnected && equipment.some((e) => e.type === 'wahoo_tickr') && (
-                  <button
-                    type="button"
-                    disabled={sensorBusyId !== null}
-                    onClick={() => {
-                      const wahoo = equipment.find((e) => e.type === 'wahoo_tickr');
-                      if (wahoo) toggleEquipmentConnect(wahoo, 'web_bluetooth', true);
-                    }}
-                    title="Открыть полный список всех BLE-устройств для пульсометра"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    <HeartPulse className="w-3 h-3 text-rose-500" />
-                    <span>Пульсометр: все BLE</span>
-                  </button>
-                )}
-                {equipment.some((e) => e.type === 'bp_b05') && (
-                  <button
-                    type="button"
-                    disabled={sensorBusyId !== null}
-                    onClick={() => {
-                      const b05 = equipment.find((e) => e.type === 'bp_b05');
-                      if (b05) toggleEquipmentConnect(b05, 'web_bluetooth', true);
-                    }}
-                    title="Открыть полный список всех BLE-устройств для тонометра"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    <Gauge className="w-3 h-3 text-cyan-600" />
-                    <span>Тонометр: все BLE</span>
-                  </button>
-                )}
-                {equipment.find((e) => e.type === 'esp32_limbs') && (
-                  <button
-                    type="button"
-                    disabled={sensorBusyId !== null}
-                    onClick={() => {
-                      const esp = equipment.find((e) => e.type === 'esp32_limbs');
-                      if (esp) toggleEquipmentConnect(esp, 'web_serial');
-                    }}
-                    title="Подключить тензодатчики конечностей по USB-кабелю (Web Serial)"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    <Usb className="w-3 h-3" />
-                    <span>Тензодатчики USB</span>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-1.5">
-              {equipment.map((dev, idx) => {
-                const isBusy = sensorBusyId === dev.id;
-                const statusInfo = getHardwareConnectionStatus(dev, liveSensors);
-                const isStandby = statusInfo.state === 'standby';
-                const isReconnecting = statusInfo.state === 'reconnecting' || statusInfo.state === 'connecting';
-                const isError = statusInfo.state === 'error';
-                const chMeta =
-                  dev.type === 'esp32_limbs'
-                    ? liveSensors.esp32
-                    : dev.type === 'myoblue_emg'
-                    ? liveSensors.myoblue
-                    : dev.type === 'wahoo_tickr'
-                    ? liveSensors.wahoo
-                    : dev.type === 'xiaomi_scale'
-                    ? liveSensors.scale
-                    : liveSensors.bp;
-                const active = statusInfo.state === 'connected' || isStandby || isReconnecting;
-                const isReady = !active && !isError && Boolean(chMeta.ready);
-                return (
-                  <button
-                    key={dev.id}
-                    type="button"
-                    disabled={isBusy}
-                    title={
-                      statusInfo.detail ||
-                      (isReady
-                        ? `Готов к работе (${chMeta.cachedDeviceName || dev.name}) — нажмите для подключения в 1 клик`
-                        : dev.lastError || dev.lastReadingText)
-                    }
-                    onClick={() => toggleEquipmentConnect(dev)}
-                    className={`text-left px-2 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
-                      idx === equipment.length - 1 && equipment.length % 2 === 1
-                        ? 'col-span-2 sm:col-span-1 lg:col-span-2'
-                        : ''
-                    } ${
-                      statusInfo.state === 'connected' || isStandby
-                        ? 'border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/20'
-                        : isReconnecting
-                        ? 'border-sky-500/60 bg-sky-50/50 dark:bg-sky-950/25'
-                        : isError
-                        ? 'border-rose-500/60 bg-rose-50/40 dark:bg-rose-950/20'
-                        : isReady
-                        ? 'border-sky-500/60 bg-sky-50/40 dark:bg-sky-950/20 hover:border-cyan-500'
-                        : 'border-dashed border-slate-300 dark:border-slate-700 hover:border-cyan-500/70'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1 min-w-0 text-slate-900 dark:text-slate-100">
-                        <span
-                          className={
-                            statusInfo.state === 'connected' || isStandby
-                              ? 'text-emerald-600 dark:text-emerald-400 shrink-0'
-                              : isReconnecting
-                              ? 'text-sky-600 dark:text-sky-400 shrink-0'
-                              : isError
-                              ? 'text-rose-600 dark:text-rose-400 shrink-0'
-                              : isReady
-                              ? 'text-sky-600 dark:text-sky-400 shrink-0'
-                              : 'text-slate-400 shrink-0'
-                          }
-                        >
-                          {isBusy || isReconnecting ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : isError ? (
-                            <AlertTriangle className="w-3.5 h-3.5" />
-                          ) : (
-                            deviceIcon(dev.type)
-                          )}
-                        </span>
-                        <span className="text-[11px] font-semibold truncate">{dev.name}</span>
-                      </div>
-                      <span
-                        className={`text-[10px] font-mono shrink-0 ${
-                          statusInfo.state === 'connected'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : isStandby
-                            ? 'text-cyan-600 dark:text-cyan-400'
+              <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                {connectedSensorsCount}/{equipment.length} подкл.
+              </span>
+            </button>
+
+            {!sensorsCollapsed && (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-1.5">
+                  {equipment.map((dev, idx) => {
+                    const isBusy = sensorBusyId === dev.id;
+                    const statusInfo = getHardwareConnectionStatus(dev, liveSensors);
+                    const isStandby = statusInfo.state === 'standby';
+                    const isReconnecting = statusInfo.state === 'reconnecting' || statusInfo.state === 'connecting';
+                    const isError = statusInfo.state === 'error';
+                    const chMeta =
+                      dev.type === 'esp32_limbs'
+                        ? liveSensors.esp32
+                        : dev.type === 'myoblue_emg'
+                        ? liveSensors.myoblue
+                        : dev.type === 'wahoo_tickr'
+                        ? liveSensors.wahoo
+                        : dev.type === 'xiaomi_scale'
+                        ? liveSensors.scale
+                        : liveSensors.bp;
+                    const active = statusInfo.state === 'connected' || isStandby || isReconnecting;
+                    const isReady = !active && !isError && Boolean(chMeta.ready);
+                    return (
+                      <button
+                        key={dev.id}
+                        type="button"
+                        disabled={isBusy}
+                        title={
+                          statusInfo.detail ||
+                          (isReady
+                            ? `Готов к работе (${chMeta.cachedDeviceName || dev.name}) — нажмите для подключения в 1 клик`
+                            : dev.lastError || dev.lastReadingText)
+                        }
+                        onClick={() => toggleEquipmentConnect(dev)}
+                        className={`text-left px-2 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
+                          idx === equipment.length - 1 && equipment.length % 2 === 1
+                            ? 'col-span-2 sm:col-span-1 lg:col-span-2'
+                            : ''
+                        } ${
+                          statusInfo.state === 'connected' || isStandby
+                            ? 'border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/20'
                             : isReconnecting
-                            ? 'text-sky-600 dark:text-sky-400'
+                            ? 'border-sky-500/60 bg-sky-50/50 dark:bg-sky-950/25'
                             : isError
-                            ? 'text-rose-600 dark:text-rose-400'
+                            ? 'border-rose-500/60 bg-rose-50/40 dark:bg-rose-950/20'
                             : isReady
-                            ? 'text-sky-600 dark:text-sky-400'
-                            : 'text-slate-400'
+                            ? 'border-sky-500/60 bg-sky-50/40 dark:bg-sky-950/20 hover:border-cyan-500'
+                            : 'border-dashed border-slate-300 dark:border-slate-700 hover:border-cyan-500/70'
                         }`}
                       >
-                        {statusInfo.state === 'connected'
-                          ? '● Подкл.'
-                          : isStandby
-                          ? '● Ожид.'
-                          : statusInfo.state === 'reconnecting'
-                          ? 'Переподкл...'
-                          : statusInfo.state === 'connecting'
-                          ? 'Подкл...'
-                          : isError
-                          ? 'Ошибка'
-                          : isReady
-                          ? 'Готов'
-                          : 'Откл.'}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums gap-2">
-                      {active ? (
-                        <div className="flex items-center gap-2">
-                          <span className="inline-flex items-center gap-0.5">
-                            <BatteryCharging className="w-2.5 h-2.5" />
-                            {dev.batteryPct ? `${dev.batteryPct}%` : '—'}
-                          </span>
-                          <span className="inline-flex items-center gap-0.5">
-                            <Wifi className="w-2.5 h-2.5" />
-                            {dev.connectionMode === 'native_bluetooth'
-                              ? 'Штатн. BT'
-                              : dev.connectionMode === 'web_serial'
-                              ? 'USB'
-                              : dev.connectionMode === 'websocket_bridge'
-                              ? 'WS'
-                              : 'BLE'}
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1 min-w-0 text-slate-900 dark:text-slate-100">
+                            <span
+                              className={
+                                statusInfo.state === 'connected' || isStandby
+                                  ? 'text-emerald-600 dark:text-emerald-400 shrink-0'
+                                  : isReconnecting
+                                  ? 'text-sky-600 dark:text-sky-400 shrink-0'
+                                  : isError
+                                  ? 'text-rose-600 dark:text-rose-400 shrink-0'
+                                  : isReady
+                                  ? 'text-sky-600 dark:text-sky-400 shrink-0'
+                                  : 'text-slate-400 shrink-0'
+                              }
+                            >
+                              {isBusy || isReconnecting ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : isError ? (
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                              ) : (
+                                deviceIcon(dev.type)
+                              )}
+                            </span>
+                            <span className="text-[11px] font-semibold truncate">{dev.name}</span>
+                          </div>
+                          <span
+                            className={`text-[10px] font-mono shrink-0 ${
+                              statusInfo.state === 'connected'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : isStandby
+                                ? 'text-cyan-600 dark:text-cyan-400'
+                                : isReconnecting
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : isError
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : isReady
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {statusInfo.state === 'connected'
+                              ? '● Подкл.'
+                              : isStandby
+                              ? '● Ожид.'
+                              : statusInfo.state === 'reconnecting'
+                              ? 'Переподкл...'
+                              : statusInfo.state === 'connecting'
+                              ? 'Подкл...'
+                              : isError
+                              ? 'Ошибка'
+                              : isReady
+                              ? 'Готов'
+                              : 'Откл.'}
                           </span>
                         </div>
-                      ) : isReady ? (
-                        <span className="text-[10px] truncate text-sky-700 dark:text-sky-300">
-                          {chMeta.cachedDeviceName
-                            ? `Готов (${chMeta.cachedDeviceName})`
-                            : 'Готов к работе (1 клик)'}
-                        </span>
-                      ) : (
-                        <span className={`text-[10px] truncate ${isError || dev.lastError ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
-                          {statusInfo.detail || dev.lastError || 'Нажмите для реального BLE'}
-                        </span>
-                      )}
-                      {dev.type === 'bp_b05' && active && (
-                        <span className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400 truncate">
-                          {liveSensors.bp.sys && liveSensors.bp.dia
-                            ? `${liveSensors.bp.sys}/${liveSensors.bp.dia}`
-                            : liveSensors.bp.lastStatus || dev.lastReadingText}
-                        </span>
-                      )}
-                      {dev.type === 'xiaomi_scale' && active && (
-                        <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
-                          {liveSensors.scale.rawWeightKg !== null
-                            ? `${liveSensors.scale.rawWeightKg.toFixed(1)} кг`
-                            : liveSensors.scale.lastStatus || dev.lastReadingText}
-                        </span>
-                      )}
-                      {dev.type === 'wahoo_tickr' && active && (
-                        <span className="text-[10px] font-mono text-rose-600 dark:text-rose-400 truncate">
-                          {liveSensors.wahoo.heartRateBpm > 0
-                            ? `${liveSensors.wahoo.heartRateBpm} уд/мин`
-                            : liveSensors.wahoo.sensorContact === false
-                            ? 'нет контакта'
-                            : 'поиск...'}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-            {sensorStatusMsg && (
-              <div className="mt-1.5 px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/70 text-[10px] text-slate-600 dark:text-slate-300 leading-snug">
-                {sensorStatusMsg}
-              </div>
+                        <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums gap-2">
+                          {active ? (
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center gap-0.5">
+                                <BatteryCharging className="w-2.5 h-2.5" />
+                                {dev.batteryPct ? `${dev.batteryPct}%` : '—'}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5">
+                                <Wifi className="w-2.5 h-2.5" />
+                                {dev.connectionMode === 'native_bluetooth'
+                                  ? 'Штатн. BT'
+                                  : dev.connectionMode === 'web_serial'
+                                  ? 'USB'
+                                  : dev.connectionMode === 'websocket_bridge'
+                                  ? 'WS'
+                                  : 'BLE'}
+                              </span>
+                            </div>
+                          ) : isReady ? (
+                            <span className="text-[10px] truncate text-sky-700 dark:text-sky-300">
+                              {chMeta.cachedDeviceName
+                                ? `Готов (${chMeta.cachedDeviceName})`
+                                : 'Готов к работе (1 клик)'}
+                            </span>
+                          ) : (
+                            <span className={`text-[10px] truncate ${isError || dev.lastError ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
+                              {statusInfo.detail || dev.lastError || 'Нажмите для реального BLE'}
+                            </span>
+                          )}
+                          {dev.type === 'bp_b05' && active && (
+                            <span className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400 truncate">
+                              {liveSensors.bp.sys && liveSensors.bp.dia
+                                ? `${liveSensors.bp.sys}/${liveSensors.bp.dia}`
+                                : liveSensors.bp.lastStatus || dev.lastReadingText}
+                            </span>
+                          )}
+                          {dev.type === 'xiaomi_scale' && active && (
+                            <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
+                              {liveSensors.scale.rawWeightKg !== null
+                                ? `${liveSensors.scale.rawWeightKg.toFixed(1)} кг`
+                                : liveSensors.scale.lastStatus || dev.lastReadingText}
+                            </span>
+                          )}
+                          {dev.type === 'wahoo_tickr' && active && (
+                            <span className="text-[10px] font-mono text-rose-600 dark:text-rose-400 truncate">
+                              {liveSensors.wahoo.heartRateBpm > 0
+                                ? `${liveSensors.wahoo.heartRateBpm} уд/мин`
+                                : liveSensors.wahoo.sensorContact === false
+                                ? 'нет контакта'
+                                : 'поиск...'}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {sensorStatusMsg && (
+                  <div className="px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/70 text-[10px] text-slate-600 dark:text-slate-300 leading-snug">
+                    {sensorStatusMsg}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          {/* Target Winch Load Slider Card (Real load read strictly from ESP32) */}
-          <div className="shrink-0 lg:flex-1 lg:min-h-[190px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between gap-2 overflow-y-auto">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1 truncate">
-                  Целевая тяга, кг
-                </label>
-                <input
-                  type="number"
-                  min={10}
-                  max={5000}
-                  step={5}
-                  value={targetWinchKg}
-                  onChange={(e) =>
-                    setTargetWinchKg(Math.max(10, Math.min(5000, Number(e.target.value) || 10)))
-                  }
-                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold rounded-lg border border-cyan-500/70 dark:border-cyan-600 bg-white dark:bg-slate-950 tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1 truncate">
-                  Тензодатчики, кг
-                </label>
-                <div
-                  className={`w-full px-2.5 py-1.5 text-sm font-mono font-semibold rounded-lg border bg-slate-50 dark:bg-slate-950/70 tabular-nums flex items-center justify-between ${
-                    loadStatus === 'danger'
-                      ? 'border-red-500 text-red-600 dark:text-red-400'
-                      : loadStatus === 'warning'
-                      ? 'border-amber-400 text-amber-600 dark:text-amber-400'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  <span>{telemetry.totalWinchKg.toFixed(1)}</span>
-                  <span className="text-[10px] font-normal text-slate-400">
-                    {esp32Connected ? 'LIVE' : 'нет сигнала'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1">
-                <span>Ползунок целевой тяги (порог предупреждения)</span>
-                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-                  {targetWinchKg} кг
-                </span>
-              </div>
-              <input
-                type="range"
-                aria-label="Целевая тяга ползунок"
-                min={10}
-                max={sliderMaxKg}
-                step={5}
-                value={Math.min(sliderMaxKg, targetWinchKg)}
-                onChange={(e) => setTargetWinchKg(Number(e.target.value))}
-                className={`w-full cursor-pointer ${
+          {/* Target Winch Load Slider & Restrictions Card */}
+          <div className="shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-2">
+            <button
+              type="button"
+              onClick={() => toggleBlockCollapsed('winchTarget')}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
+              title={winchTargetCollapsed ? 'Развернуть «Целевая тяга»' : 'Свернуть «Целевая тяга»'}
+            >
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {winchTargetCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <span>Целевая тяга и ограничения</span>
+              </span>
+              <span
+                className={`text-[10px] font-mono font-semibold tabular-nums ${
                   loadStatus === 'danger'
-                    ? 'accent-red-600'
+                    ? 'text-red-600 dark:text-red-400'
                     : loadStatus === 'warning'
-                    ? 'accent-amber-500'
-                    : 'accent-cyan-600'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-cyan-700 dark:text-cyan-300'
                 }`}
-              />
-            </div>
+              >
+                {telemetry.totalWinchKg.toFixed(1)} / {safeTargetWinchKg} кг
+              </span>
+            </button>
 
-            <div className="space-y-1.5 text-[11px]">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-slate-500 mr-0.5">Цель:</span>
-                {[60, 120, 300, 600, 1000, 1500, 2000].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setTargetWinchKg(preset)}
-                    className={`px-1.5 py-0.5 rounded border font-mono cursor-pointer transition-colors ${
-                      targetWinchKg === preset
-                        ? 'border-cyan-600 bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 font-semibold'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            {!winchTargetCollapsed && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1 truncate">
+                      Целевая тяга, кг
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={5000}
+                      step={5}
+                      value={targetWinchKg}
+                      onChange={(e) =>
+                        setTargetWinchKg(Math.max(10, Math.min(5000, Number(e.target.value) || 10)))
+                      }
+                      className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold rounded-lg border border-cyan-500/70 dark:border-cyan-600 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1 truncate">
+                      Тензодатчики, кг
+                    </label>
+                    <div
+                      className={`w-full px-2.5 py-1.5 text-sm font-mono font-semibold rounded-lg border bg-slate-50 dark:bg-slate-950/70 tabular-nums flex items-center justify-between ${
+                        loadStatus === 'danger'
+                          ? 'border-red-500 text-red-600 dark:text-red-400'
+                          : loadStatus === 'warning'
+                          ? 'border-amber-400 text-amber-600 dark:text-amber-400'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <span>{telemetry.totalWinchKg.toFixed(1)}</span>
+                      <span className="text-[10px] font-normal text-slate-400">
+                        {esp32Connected ? 'LIVE' : 'нет сигнала'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1">
+                    <span>Ползунок целевой тяги (порог предупреждения)</span>
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                      {targetWinchKg} кг
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Целевая тяга ползунок"
+                    min={10}
+                    max={sliderMaxKg}
+                    step={5}
+                    value={Math.min(sliderMaxKg, targetWinchKg)}
+                    onChange={(e) => setTargetWinchKg(Number(e.target.value))}
+                    className={`w-full cursor-pointer ${
+                      loadStatus === 'danger'
+                        ? 'accent-red-600'
+                        : loadStatus === 'warning'
+                        ? 'accent-amber-500'
+                        : 'accent-cyan-600'
+                    }`}
+                  />
+                </div>
+
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-slate-500 mr-0.5">Цель:</span>
+                    {[60, 120, 300, 600, 1000, 1500, 2000].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTargetWinchKg(preset)}
+                        className={`px-1.5 py-0.5 rounded border font-mono cursor-pointer transition-colors ${
+                          targetWinchKg === preset
+                            ? 'border-cyan-600 bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 font-semibold'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-500">
+                    <span className="inline-flex items-center gap-1">
+                      {!esp32Connected && <Unplug className="w-3 h-3 text-amber-500" />}
+                      {esp32Connected
+                        ? `Порог: жёлтый ≥ ${Math.round(effectiveMaxThresholdKg * 0.85)} кг · красный ≥ ${effectiveMaxThresholdKg} кг`
+                        : 'Подключите тензодатчики конечностей (BLE / USB / Wi-Fi)'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Exercise Restrictions & Safety Limit */}
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-300">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ограничения при упражнениях</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-slate-500">Макс. кг:</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={5000}
+                        step={5}
+                        placeholder="—"
+                        value={exerciseMaxLimitKg}
+                        onChange={(e) => setExerciseMaxLimitKg(e.target.value)}
+                        title="Жёсткое ограничение тяги на текущее упражнение (кг)"
+                        className={`w-16 px-1.5 py-0.5 text-[11px] font-mono rounded border bg-white dark:bg-slate-950 tabular-nums ${
+                          limitExceeded
+                            ? 'border-red-500 text-red-600 dark:text-red-400 font-bold'
+                            : 'border-slate-300 dark:border-slate-700'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {limitExceeded && (
+                    <div className="px-2 py-1 rounded bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-[10px] font-semibold text-red-700 dark:text-red-300">
+                      Внимание: превышено ограничение тяги ({parsedExerciseLimitKg} кг)!
+                    </div>
+                  )}
+
+                  {bpElevated && (
+                    <div className="px-2 py-1 rounded bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-[10px] font-medium text-red-700 dark:text-red-300">
+                      Повышенное АД ({latestBpParsed?.sys}/{latestBpParsed?.dia}): снизьте интенсивность и длительность тяги.
+                    </div>
+                  )}
+
+                  <div className="p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/50 space-y-1 text-[10px] text-slate-700 dark:text-slate-200 leading-snug">
+                    <div>
+                      <span className="font-semibold text-amber-800 dark:text-amber-300">По карте клиента:</span>{' '}
+                      {activeClient?.contraindications?.trim() || 'особых ограничений не указано'}
+                    </div>
+                    {currentExercise?.safetyNotes && (
+                      <div>
+                        <span className="font-semibold text-amber-800 dark:text-amber-300">По упражнению:</span>{' '}
+                        {currentExercise.safetyNotes}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* 220V Electric Winch Control Panel (driven by Целевая тяга & Макс. кг) */}
+          <div className="shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-2">
+            <button
+              type="button"
+              onClick={() => toggleBlockCollapsed('winchControl')}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
+              title={
+                winchControlCollapsed
+                  ? 'Развернуть панель управления лебёдкой 220 В'
+                  : 'Свернуть панель управления лебёдкой 220 В'
+              }
+            >
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 min-w-0">
+                {winchControlCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <Zap className="w-3 h-3 text-amber-500 shrink-0" />
+                <span className="truncate">Лебёдка 220 В (ПЧ)</span>
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 ${winchStatusMeta.cls}`}
+              >
+                {winchStatusMeta.label}
+              </span>
+            </button>
+
+            {!winchControlCollapsed && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800/60 text-[10px]">
+                  <span className="text-slate-600 dark:text-slate-300 truncate">
+                    Отсечка по тяге: <strong className="font-mono">{effectiveMaxThresholdKg} кг</strong>
+                  </span>
+                  <span
+                    className={`font-mono shrink-0 ${
+                      esp32Connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
                     }`}
                   >
-                    {preset}
+                    {esp32Connected ? 'ESP32 готов' : 'Нет связи ESP32'}
+                  </span>
+                </div>
+
+                {/* Safety toggles tied to Target Weight */}
+                <div className="space-y-1 text-[11px]">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-700 dark:text-slate-300">
+                      Автоблок при целевой тяге ({effectiveMaxThresholdKg} кг)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={winchAutoLock}
+                      onChange={(e) => setWinchAutoLock(e.target.checked)}
+                      className="rounded border-slate-300 accent-cyan-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-700 dark:text-slate-300">
+                      Автокоррекция веса ({safeTargetWinchKg} ±2 кг)
+                    </span>
+                    <input
+                      type="checkbox"
+                      disabled={winchStatus === 'ESTOP'}
+                      checked={winchAutoHold}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setWinchAutoHold(next);
+                        void dispatchWinchMove(next ? 'HOLD' : 'STOP');
+                      }}
+                      className="rounded border-slate-300 accent-emerald-600"
+                    />
+                  </label>
+                </div>
+
+                {/* VFD 220V Speed Slider */}
+                <div>
+                  <div className="flex items-center justify-between text-[10px] text-slate-500 mb-0.5">
+                    <span>Скорость привода 220 В (частотник)</span>
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                      {winchSpeedPct}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Скорость привода 220 В"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={winchSpeedPct}
+                    onChange={(e) => setWinchSpeedPct(Number(e.target.value))}
+                    className="w-full cursor-pointer accent-cyan-600"
+                  />
+                </div>
+
+                {/* Primary Dead-man & Safety Controls */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={
+                      winchStatus === 'ESTOP' ||
+                      (winchAutoLock && telemetry.totalWinchKg >= effectiveMaxThresholdKg)
+                    }
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 && e.pointerType === 'mouse') return;
+                      void dispatchWinchMove('UP');
+                    }}
+                    onPointerUp={() => {
+                      if (winchStatus === 'UP') void dispatchWinchMove('STOP');
+                    }}
+                    onPointerLeave={() => {
+                      if (winchStatus === 'UP') void dispatchWinchMove('STOP');
+                    }}
+                    onPointerCancel={() => {
+                      if (winchStatus === 'UP') void dispatchWinchMove('STOP');
+                    }}
+                    title="Удерживайте для набора тяги (отпустите — автоматический тормоз)"
+                    className={`inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-2 rounded-lg text-[10px] font-semibold cursor-pointer select-none disabled:opacity-45 disabled:cursor-not-allowed ${
+                      winchStatus === 'UP'
+                        ? 'bg-cyan-600 text-white shadow-sm'
+                        : 'border border-cyan-500/60 bg-cyan-50/70 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-200 hover:bg-cyan-100/70'
+                    }`}
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                    <span>Вверх</span>
                   </button>
-                ))}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWinchAutoHold(false);
+                      void dispatchWinchMove('STOP');
+                    }}
+                    title="Остановить движение и зафиксировать электромагнитный тормоз"
+                    className="inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>Стоп</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={winchStatus === 'ESTOP'}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 && e.pointerType === 'mouse') return;
+                      void dispatchWinchMove('DOWN');
+                    }}
+                    onPointerUp={() => {
+                      if (winchStatus === 'DOWN') void dispatchWinchMove('STOP');
+                    }}
+                    onPointerLeave={() => {
+                      if (winchStatus === 'DOWN') void dispatchWinchMove('STOP');
+                    }}
+                    onPointerCancel={() => {
+                      if (winchStatus === 'DOWN') void dispatchWinchMove('STOP');
+                    }}
+                    title="Удерживайте для плавного стравливания троса"
+                    className={`inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-2 rounded-lg text-[10px] font-semibold cursor-pointer select-none disabled:opacity-45 ${
+                      winchStatus === 'DOWN'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                    <span>Вниз</span>
+                  </button>
+                </div>
+
+                {/* Fast Release & E-Stop */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={winchStatus === 'ESTOP'}
+                    onClick={() =>
+                      winchStatus === 'FAST_DOWN'
+                        ? void dispatchWinchMove('STOP')
+                        : void dispatchWinchMove('FAST_DOWN')
+                    }
+                    className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-45 ${
+                      winchStatus === 'FAST_DOWN'
+                        ? 'bg-orange-600 text-white'
+                        : 'border border-orange-500/70 bg-orange-50 dark:bg-orange-950/30 text-orange-800 dark:text-orange-200 hover:bg-orange-100/80'
+                    }`}
+                  >
+                    <ChevronsDown className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {winchStatus === 'FAST_DOWN' ? 'Стоп спуск' : 'Быстрый спуск'}
+                    </span>
+                  </button>
+
+                  {winchStatus === 'ESTOP' ? (
+                    <button
+                      type="button"
+                      onClick={() => void dispatchWinchMove('RESET_ESTOP')}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-500 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Сброс аварии</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void dispatchWinchMove('ESTOP')}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-500 cursor-pointer"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">СТОП 220В</span>
+                    </button>
+                  )}
+                </div>
+
+                {winchLastCmdMsg && (
+                  <div className="px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/70 text-[10px] text-slate-600 dark:text-slate-300 leading-snug">
+                    {winchLastCmdMsg}
+                  </div>
+                )}
               </div>
-              <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-500">
-                <span className="inline-flex items-center gap-1">
-                  {!esp32Connected && <Unplug className="w-3 h-3 text-amber-500" />}
-                  {esp32Connected
-                    ? `Порог: жёлтый ≥ ${Math.round(safeTargetWinchKg * 0.85)} кг · красный ≥ ${safeTargetWinchKg} кг`
-                    : 'Подключите тензодатчики конечностей (BLE / USB / Wi-Fi)'}
-                </span>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
 
       {/* HORIZONTAL RESIZE HANDLE: Upper Band <-> Lower Band */}
-      <div
-        role="separator"
-        aria-orientation="horizontal"
-        title="Потяните границу вверх или вниз, чтобы изменить высоту нижней панели (двойной клик — сброс)"
-        onPointerDown={(e) => startPanelResize('lower', e)}
-        onDoubleClick={() =>
-          setLayoutPrefs((prev) => ({ ...prev, lowerHeightPx: DEFAULT_LAYOUT_PREFS.lowerHeightPx }))
-        }
-        className="hidden lg:flex h-2.5 shrink-0 cursor-row-resize items-center justify-center group select-none touch-none"
-      >
+      {!bothLowerCollapsed ? (
         <div
-          className={`h-1 w-20 rounded-full transition-colors ${
-            activeResize === 'lower'
-              ? 'bg-cyan-500'
-              : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
-          }`}
-        />
-      </div>
+          role="separator"
+          aria-orientation="horizontal"
+          title="Потяните границу вверх или вниз, чтобы изменить высоту нижней панели (двойной клик — сброс)"
+          onPointerDown={(e) => startPanelResize('lower', e)}
+          onDoubleClick={() =>
+            setLayoutPrefs((prev) => ({ ...prev, lowerHeightPx: DEFAULT_LAYOUT_PREFS.lowerHeightPx }))
+          }
+          className="hidden lg:flex h-2.5 shrink-0 cursor-row-resize items-center justify-center group select-none touch-none"
+        >
+          <div
+            className={`h-1 w-20 rounded-full transition-colors ${
+              activeResize === 'lower'
+                ? 'bg-cyan-500'
+                : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
+            }`}
+          />
+        </div>
+      ) : (
+        <div className="hidden lg:block h-1.5 shrink-0" />
+      )}
 
-      {/* LOWER BAND: Real-Time EMG & Winch Chart + Pre/Post Height/BP & Diary Note */}
+      {/* LOWER BAND: Collapsible Real-Time EMG & Winch Chart + Pre/Post Measurements */}
       <div
         ref={lowerBandRef}
-        className="shrink-0 lg:h-[var(--ls-lower-h)] flex flex-col lg:flex-row gap-2.5 lg:gap-0 items-stretch min-h-0"
+        className={`shrink-0 ${
+          bothLowerCollapsed ? 'lg:h-auto' : 'lg:h-[var(--ls-lower-h)]'
+        } flex flex-col lg:flex-row gap-2.5 lg:gap-0 items-stretch min-h-0`}
       >
-        {/* Bottom-Left: EMG & Winch Chart + Volumetric Red Beating Heart */}
-        <div className="w-full lg:w-[var(--ls-bottom-left-w)] lg:shrink-0 min-w-0 min-h-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between gap-2 overflow-y-auto">
+        {/* Bottom-Left: EMG & Winch Chart */}
+        <div
+          className={`${
+            chartCollapsed
+              ? measurementsCollapsed
+                ? 'w-full lg:flex-1'
+                : 'w-full lg:w-[230px] lg:shrink-0'
+              : measurementsCollapsed
+              ? 'w-full lg:flex-1'
+              : 'w-full lg:w-[var(--ls-bottom-left-w)] lg:shrink-0'
+          } min-w-0 min-h-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-3 flex flex-col justify-between gap-2 overflow-y-auto`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
-              <h3 className="font-display text-xs sm:text-sm font-semibold truncate">
-                График миодатчиков, тяги и пульса
-              </h3>
+              <button
+                type="button"
+                onClick={() => toggleBlockCollapsed('chart')}
+                className="inline-flex items-center gap-1.5 text-left cursor-pointer group min-w-0"
+                title={chartCollapsed ? 'Развернуть график' : 'Свернуть график'}
+              >
+                {chartCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <h3 className="font-display text-xs sm:text-sm font-semibold truncate">
+                  {chartCollapsed ? 'График' : 'График миодатчиков, тяги и пульса'}
+                </h3>
+              </button>
               <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                CH1: <span className="font-semibold text-amber-600">{telemetry.emgCh1Mv.toFixed(2)}</span> · CH2:{' '}
-                <span className="font-semibold text-cyan-600">{telemetry.emgCh2Mv.toFixed(2)}</span> мВ · Тяга{' '}
-                {minWinchKg.toFixed(1)}–{peakWinchKg.toFixed(1)} кг
+                {!chartCollapsed && (
+                  <>
+                    CH1: <span className="font-semibold text-amber-600">{telemetry.emgCh1Mv.toFixed(2)}</span> · CH2:{' '}
+                    <span className="font-semibold text-cyan-600">{telemetry.emgCh2Mv.toFixed(2)}</span> мВ ·{' '}
+                  </>
+                )}
+                Тяга {minWinchKg.toFixed(1)}–{peakWinchKg.toFixed(1)} кг
+                {(activeSilhouetteAcc.hasHr || exAccRef.current.hasHr || telemetry.heartRateBpm > 0) && (
+                  <>
+                    {' '}
+                    · <span className="text-rose-600 dark:text-rose-400 font-semibold">Пульс</span>{' '}
+                    {exAccRef.current.hasHr && Number.isFinite(exAccRef.current.minHr)
+                      ? `Упр ${Math.round(exAccRef.current.minHr)}–${Math.round(exAccRef.current.maxHr)}`
+                      : ''}
+                    {exAccRef.current.hasHr && activeSilhouetteAcc.hasHr ? ' / ' : ''}
+                    {activeSilhouetteAcc.hasHr && Number.isFinite(activeSilhouetteAcc.minHr)
+                      ? `Сез ${Math.round(activeSilhouetteAcc.minHr)}–${Math.round(activeSilhouetteAcc.maxHr)}`
+                      : ''}
+                  </>
+                )}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -3041,117 +4007,152 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
               >
                 <FileDown className="w-3.5 h-3.5 text-cyan-600" />
-                <span>Экспорт PDF</span>
+                <span>{chartCollapsed ? 'PDF' : 'Экспорт PDF'}</span>
               </button>
             </div>
           </div>
 
-          <div className="w-full flex-1 min-h-[86px] rounded-lg bg-slate-950 p-2 border border-slate-800">
-            <svg viewBox="0 0 640 150" preserveAspectRatio="none" className="w-full h-full overflow-visible">
-              <line x1="0" y1="37" x2="640" y2="37" stroke="#1e293b" strokeWidth="1" />
-              <line x1="0" y1="75" x2="640" y2="75" stroke="#1e293b" strokeWidth="1" />
-              <line x1="0" y1="112" x2="640" y2="112" stroke="#1e293b" strokeWidth="1" />
-              <line
-                x1="0"
-                y1={chartPoints.targetY}
-                x2="640"
-                y2={chartPoints.targetY}
-                stroke="#f59e0b"
-                strokeWidth="1.2"
-                strokeDasharray="6 4"
-              />
-              <polyline
-                fill="none"
-                stroke={
-                  loadStatus === 'danger'
-                    ? '#ef4444'
-                    : loadStatus === 'warning'
-                    ? '#f59e0b'
-                    : '#06b6d4'
-                }
-                strokeWidth="2.4"
-                points={chartPoints.winchPath}
-              />
-              <polyline
-                fill="none"
-                stroke="#f59e0b"
-                strokeWidth="1.8"
-                points={chartPoints.emg1Path}
-              />
-              <polyline
-                fill="none"
-                stroke="#10b981"
-                strokeWidth="1.5"
-                strokeDasharray="4 3"
-                points={chartPoints.emg2Path}
-              />
-            </svg>
-          </div>
+          {!chartCollapsed && (
+            <>
+              <div className="w-full flex-1 min-h-[86px] rounded-lg bg-slate-950 p-2 border border-slate-800">
+                <svg viewBox="0 0 640 150" preserveAspectRatio="none" className="w-full h-full overflow-visible">
+                  <line x1="0" y1="37" x2="640" y2="37" stroke="#1e293b" strokeWidth="1" />
+                  <line x1="0" y1="75" x2="640" y2="75" stroke="#1e293b" strokeWidth="1" />
+                  <line x1="0" y1="112" x2="640" y2="112" stroke="#1e293b" strokeWidth="1" />
+                  <line
+                    x1="0"
+                    y1={chartPoints.targetY}
+                    x2="640"
+                    y2={chartPoints.targetY}
+                    stroke="#f59e0b"
+                    strokeWidth="1.2"
+                    strokeDasharray="6 4"
+                  />
+                  <polyline
+                    fill="none"
+                    stroke={
+                      loadStatus === 'danger'
+                        ? '#ef4444'
+                        : loadStatus === 'warning'
+                        ? '#f59e0b'
+                        : '#06b6d4'
+                    }
+                    strokeWidth="2.4"
+                    points={chartPoints.winchPath}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth="1.8"
+                    points={chartPoints.emg1Path}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="#10b981"
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                    points={chartPoints.emg2Path}
+                  />
+                </svg>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className={`w-3 h-0.5 inline-block ${
-                  loadStatus === 'danger'
-                    ? 'bg-red-500'
-                    : loadStatus === 'warning'
-                    ? 'bg-amber-500'
-                    : 'bg-cyan-500'
-                }`}
-              />
-              Тяга лебёдки (кг)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 h-0.5 border-t border-dashed border-amber-500 inline-block" /> Порог ({safeTargetWinchKg} кг)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-amber-500 inline-block" /> Миодатчик CH1 (мВ)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-emerald-500 inline-block" /> Миодатчик CH2 (мВ)
-            </span>
-          </div>
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`w-3 h-0.5 inline-block ${
+                      loadStatus === 'danger'
+                        ? 'bg-red-500'
+                        : loadStatus === 'warning'
+                        ? 'bg-amber-500'
+                        : 'bg-cyan-500'
+                    }`}
+                  />
+                  Тяга лебёдки (кг)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 border-t border-dashed border-amber-500 inline-block" /> Порог ({safeTargetWinchKg} кг)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-amber-500 inline-block" /> Миодатчик CH1 (мВ)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-emerald-500 inline-block" /> Миодатчик CH2 (мВ)
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
         {/* VERTICAL RESIZE HANDLE: Bottom-Left Chart <-> Bottom-Right Measurements */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          title="Потяните границу, чтобы изменить соотношение ширины графика и замеров (двойной клик — сброс)"
-          onPointerDown={(e) => startPanelResize('bottomSplit', e)}
-          onDoubleClick={() =>
-            setLayoutPrefs((prev) => ({
-              ...prev,
-              bottomLeftPct: DEFAULT_LAYOUT_PREFS.bottomLeftPct,
-            }))
-          }
-          className="hidden lg:flex w-2.5 shrink-0 cursor-col-resize items-center justify-center group select-none touch-none"
-        >
+        {!chartCollapsed && !measurementsCollapsed ? (
           <div
-            className={`w-1 h-14 rounded-full transition-colors ${
-              activeResize === 'bottomSplit'
-                ? 'bg-cyan-500'
-                : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
-            }`}
-          />
-        </div>
+            role="separator"
+            aria-orientation="vertical"
+            title="Потяните границу, чтобы изменить соотношение ширины графика и замеров (двойной клик — сброс)"
+            onPointerDown={(e) => startPanelResize('bottomSplit', e)}
+            onDoubleClick={() =>
+              setLayoutPrefs((prev) => ({
+                ...prev,
+                bottomLeftPct: DEFAULT_LAYOUT_PREFS.bottomLeftPct,
+              }))
+            }
+            className="hidden lg:flex w-2.5 shrink-0 cursor-col-resize items-center justify-center group select-none touch-none"
+          >
+            <div
+              className={`w-1 h-14 rounded-full transition-colors ${
+                activeResize === 'bottomSplit'
+                  ? 'bg-cyan-500'
+                  : 'bg-slate-300/70 dark:bg-slate-700/80 group-hover:bg-cyan-500/80'
+              }`}
+            />
+          </div>
+        ) : (
+          <div className="hidden lg:block w-2 shrink-0" />
+        )}
 
-        {/* Bottom-Right: Measurements (Height, Weight, Empty-by-default BP, Posture Before/After, Notes) */}
-        <div className="flex-1 min-w-0 min-h-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between gap-1.5 overflow-y-auto">
+        {/* Bottom-Right: Measurements (Height, Weight, Empty-by-default BP, Posture Before/After) */}
+        <div
+          className={`${
+            measurementsCollapsed && !chartCollapsed
+              ? 'w-full lg:w-[230px] lg:shrink-0'
+              : 'flex-1 min-w-0'
+          } min-h-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-3 flex flex-col justify-between gap-1.5 overflow-y-auto`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-2">
-              <h3 className="font-display text-xs sm:text-sm font-semibold">
-                Замеры (Рост / Вес / Тонометр / Осанка)
-              </h3>
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={handleFillBaselineFromCard}
-                title="Подставить рост, вес и оценку осанки из карты клиента (АД всегда замеряется заново)"
-                className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                onClick={() => toggleBlockCollapsed('measurements')}
+                className="inline-flex items-center gap-1.5 text-left cursor-pointer group min-w-0"
+                title={measurementsCollapsed ? 'Развернуть блок замеров' : 'Свернуть блок замеров'}
               >
-                Из карты
+                {measurementsCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                )}
+                <h3 className="font-display text-xs sm:text-sm font-semibold truncate">
+                  {measurementsCollapsed
+                    ? 'Замеры'
+                    : 'Замеры (Рост / Вес / Тонометр / Осанка)'}
+                </h3>
               </button>
+              {!measurementsCollapsed && (
+                <button
+                  type="button"
+                  onClick={handleFillBaselineFromCard}
+                  title="Подставить рост, вес и оценку осанки из карты клиента (АД всегда замеряется заново)"
+                  className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  Из карты
+                </button>
+              )}
             </div>
+            {measurementsCollapsed ? (
+              <span className="text-[10px] font-mono text-slate-500 truncate">
+                {bpBefore || bpAfter ? `АД ${bpAfter || bpBefore}` : 'нет замеров'}
+              </span>
+            ) : (
             <div className="flex flex-wrap items-center gap-1.5">
               {equipment.some((e) => e.type === 'bp_b05') && (
                 <button
@@ -3195,224 +4196,227 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                 <span>{bpMeasuringPhase === 'after' ? 'Замер...' : 'BLE АД после'}</span>
               </button>
             </div>
+            )}
           </div>
 
-          {/* Live BLE Cuff & Scale Quick-Apply Strip */}
-          {(bpMeasuringPhase || bpBleStatus || bpElevated || (bpBeforeParsed && bpAfterParsed) || liveSensors.scale.rawWeightKg !== null) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 text-[11px]">
-              {bpMeasuringPhase ? (
-                <span className="inline-flex items-center gap-1.5 text-cyan-700 dark:text-cyan-300 font-medium">
-                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                  <span>
-                    {bpBleStatus?.progressMsg ||
-                      `Тонометр (0x1810): накачка манжеты (${bpMeasuringPhase === 'before' ? 'до' : 'после'})...`}
-                  </span>
-                </span>
-              ) : bpBleStatus?.error ? (
-                <div className="flex items-center justify-between w-full gap-2">
-                  <span className="text-amber-700 dark:text-amber-300 truncate" title={bpBleStatus.error}>
-                    {bpBleStatus.error}
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={bpMeasuringPhase !== null}
-                      onClick={() => {
-                        const b05 = equipment.find((e) => e.type === 'bp_b05');
-                        if (b05) setNativePickerTarget({ device: b05, bpPhase: bpBleStatus.phase });
-                      }}
-                      className="px-2 py-0.5 rounded border border-emerald-500/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium cursor-pointer whitespace-nowrap"
-                    >
-                      Штатный BT
-                    </button>
-                    <button
-                      type="button"
-                      disabled={bpMeasuringPhase !== null}
-                      onClick={() => handleMeasureBpBle(bpBleStatus.phase, true)}
-                      className="px-2 py-0.5 rounded border border-cyan-500/70 text-cyan-700 dark:text-cyan-300 text-[10px] font-medium cursor-pointer whitespace-nowrap"
-                    >
-                      Все BLE
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBpBleStatus(null)}
-                      className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] font-medium cursor-pointer whitespace-nowrap"
-                    >
-                      Скрыть
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between w-full gap-2">
-                  <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums truncate">
-                    {bpBleStatus?.sys
-                      ? `Тонометр (${bpBleStatus.phase === 'before' ? 'До' : 'После'}): ${bpBleStatus.sys}/${bpBleStatus.dia} · Пульс ${bpBleStatus.pulse} · MAP ${bpBleStatus.map}`
-                      : bpBeforeParsed && bpAfterParsed
-                      ? 'АД до/после зафиксировано'
-                      : 'Готово к синхронизации'}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {liveSensors.scale.rawWeightKg !== null && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/70 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300 font-mono text-[10px]">
-                        <Scale className="w-3 h-3 shrink-0" />
-                        <span>{liveSensors.scale.rawWeightKg.toFixed(1)} кг</span>
+          {!measurementsCollapsed && (
+            <>
+              {/* Live BLE Cuff & Scale Quick-Apply Strip */}
+              {(bpMeasuringPhase || bpBleStatus || bpElevated || (bpBeforeParsed && bpAfterParsed) || liveSensors.scale.rawWeightKg !== null) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 text-[11px]">
+                  {bpMeasuringPhase ? (
+                    <span className="inline-flex items-center gap-1.5 text-cyan-700 dark:text-cyan-300 font-medium">
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                      <span>
+                        {bpBleStatus?.progressMsg ||
+                          `Тонометр (0x1810): накачка манжеты (${bpMeasuringPhase === 'before' ? 'до' : 'после'})...`}
+                      </span>
+                    </span>
+                  ) : bpBleStatus?.error ? (
+                    <div className="flex items-center justify-between w-full gap-2">
+                      <span className="text-amber-700 dark:text-amber-300 truncate" title={bpBleStatus.error}>
+                        {bpBleStatus.error}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setWeightBeforeKg(liveSensors.scale.rawWeightKg!.toFixed(1))}
-                          className="px-1 rounded bg-white/80 dark:bg-slate-900 border border-emerald-400/60 hover:opacity-80 cursor-pointer"
+                          disabled={bpMeasuringPhase !== null}
+                          onClick={() => {
+                            const b05 = equipment.find((e) => e.type === 'bp_b05');
+                            if (b05) setNativePickerTarget({ device: b05, bpPhase: bpBleStatus.phase });
+                          }}
+                          className="px-2 py-0.5 rounded border border-emerald-500/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium cursor-pointer whitespace-nowrap"
                         >
-                          До
+                          Штатный BT
                         </button>
                         <button
                           type="button"
-                          onClick={() => setWeightAfterKg(liveSensors.scale.rawWeightKg!.toFixed(1))}
-                          className="px-1 rounded bg-white/80 dark:bg-slate-900 border border-emerald-400/60 hover:opacity-80 cursor-pointer"
+                          disabled={bpMeasuringPhase !== null}
+                          onClick={() => handleMeasureBpBle(bpBleStatus.phase, true)}
+                          className="px-2 py-0.5 rounded border border-cyan-500/70 text-cyan-700 dark:text-cyan-300 text-[10px] font-medium cursor-pointer whitespace-nowrap"
                         >
-                          После
+                          Все BLE
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setBpBleStatus(null)}
+                          className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] font-medium cursor-pointer whitespace-nowrap"
+                        >
+                          Скрыть
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between w-full gap-2">
+                      <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums truncate">
+                        {bpBleStatus?.sys
+                          ? `Тонометр (${bpBleStatus.phase === 'before' ? 'До' : 'После'}): ${bpBleStatus.sys}/${bpBleStatus.dia} · Пульс ${bpBleStatus.pulse} · MAP ${bpBleStatus.map}`
+                          : bpBeforeParsed && bpAfterParsed
+                          ? 'АД до/после зафиксировано'
+                          : 'Готово к синхронизации'}
                       </span>
-                    )}
-                    {bpBeforeParsed && bpAfterParsed && (
-                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        Δ {bpAfterParsed.sys - bpBeforeParsed.sys >= 0 ? '+' : ''}
-                        {bpAfterParsed.sys - bpBeforeParsed.sys}/
-                        {bpAfterParsed.dia - bpBeforeParsed.dia >= 0 ? '+' : ''}
-                        {bpAfterParsed.dia - bpBeforeParsed.dia}
-                      </span>
-                    )}
-                    {bpElevated && (
-                      <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-semibold">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>Повышенное АД</span>
-                      </span>
-                    )}
-                  </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {liveSensors.scale.rawWeightKg !== null && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/70 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300 font-mono text-[10px]">
+                            <Scale className="w-3 h-3 shrink-0" />
+                            <span>{liveSensors.scale.rawWeightKg.toFixed(1)} кг</span>
+                            <button
+                              type="button"
+                              onClick={() => setWeightBeforeKg(liveSensors.scale.rawWeightKg!.toFixed(1))}
+                              className="px-1 rounded bg-white/80 dark:bg-slate-900 border border-emerald-400/60 hover:opacity-80 cursor-pointer"
+                            >
+                              До
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setWeightAfterKg(liveSensors.scale.rawWeightKg!.toFixed(1))}
+                              className="px-1 rounded bg-white/80 dark:bg-slate-900 border border-emerald-400/60 hover:opacity-80 cursor-pointer"
+                            >
+                              После
+                            </button>
+                          </span>
+                        )}
+                        {bpBeforeParsed && bpAfterParsed && (
+                          <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            Δ {bpAfterParsed.sys - bpBeforeParsed.sys >= 0 ? '+' : ''}
+                            {bpAfterParsed.sys - bpBeforeParsed.sys}/
+                            {bpAfterParsed.dia - bpBeforeParsed.dia >= 0 ? '+' : ''}
+                            {bpAfterParsed.dia - bpBeforeParsed.dia}
+                          </span>
+                        )}
+                        {bpElevated && (
+                          <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-semibold">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Повышенное АД</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                    {activeClient && activeClient.anthropometry.length === 0
+                      ? 'Первое посещение (см)'
+                      : 'Последующие замеры (до, см)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    placeholder={
+                      activeClient && activeClient.anthropometry.length === 0
+                        ? 'Первое посещение'
+                        : 'Замер до'
+                    }
+                    value={heightBeforeCm}
+                    onChange={(e) => setHeightBeforeCm(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                    Последующие (после)
+                    {Number(heightBeforeCm) > 0 && Number(heightAfterCm) > 0 && (
+                      <span className="ml-1 font-mono text-emerald-600 dark:text-emerald-400">
+                        ({Number(heightAfterCm) - Number(heightBeforeCm) >= 0 ? '+' : ''}
+                        {(Number(heightAfterCm) - Number(heightBeforeCm)).toFixed(1)})
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    placeholder="Замер после"
+                    value={heightAfterCm}
+                    onChange={(e) => setHeightAfterCm(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                    Вес до (кг)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    placeholder="Замер"
+                    value={weightBeforeKg}
+                    onChange={(e) => setWeightBeforeKg(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                    Вес после
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    placeholder="После"
+                    value={weightAfterKg}
+                    onChange={(e) => setWeightAfterKg(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                    АД до (тоном.)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Замерить"
+                    value={bpBefore}
+                    onChange={(e) => setBpBefore(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                    АД после
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="После"
+                    value={bpAfter}
+                    onChange={(e) => setBpAfter(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  placeholder="Осанка до тренировки (наклон головы/плеч/таза)..."
+                  value={postureBeforeSummary}
+                  onChange={(e) => setPostureBeforeSummary(e.target.value)}
+                  className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+                <input
+                  type="text"
+                  placeholder="Осанка после тренировки..."
+                  value={postureAfterSummary}
+                  onChange={(e) => setPostureAfterSummary(e.target.value)}
+                  className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+            </>
           )}
-
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                {activeClient && activeClient.anthropometry.length === 0
-                  ? 'Первое посещение (см)'
-                  : 'Последующие замеры (до, см)'}
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                placeholder={
-                  activeClient && activeClient.anthropometry.length === 0
-                    ? 'Первое посещение'
-                    : 'Замер до'
-                }
-                value={heightBeforeCm}
-                onChange={(e) => setHeightBeforeCm(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                Последующие (после)
-                {Number(heightBeforeCm) > 0 && Number(heightAfterCm) > 0 && (
-                  <span className="ml-1 font-mono text-emerald-600 dark:text-emerald-400">
-                    ({Number(heightAfterCm) - Number(heightBeforeCm) >= 0 ? '+' : ''}
-                    {(Number(heightAfterCm) - Number(heightBeforeCm)).toFixed(1)})
-                  </span>
-                )}
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                placeholder="Замер после"
-                value={heightAfterCm}
-                onChange={(e) => setHeightAfterCm(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                Вес до (кг)
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                placeholder="Замер"
-                value={weightBeforeKg}
-                onChange={(e) => setWeightBeforeKg(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                Вес после
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                placeholder="После"
-                value={weightAfterKg}
-                onChange={(e) => setWeightAfterKg(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                АД до (тоном.)
-              </label>
-              <input
-                type="text"
-                placeholder="Замерить"
-                value={bpBefore}
-                onChange={(e) => setBpBefore(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
-                АД после
-              </label>
-              <input
-                type="text"
-                placeholder="После"
-                value={bpAfter}
-                onChange={(e) => setBpAfter(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            <input
-              type="text"
-              placeholder="Осанка до тренировки (наклон головы/плеч/таза)..."
-              value={postureBeforeSummary}
-              onChange={(e) => setPostureBeforeSummary(e.target.value)}
-              className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-            <input
-              type="text"
-              placeholder="Осанка после тренировки..."
-              value={postureAfterSummary}
-              onChange={(e) => setPostureAfterSummary(e.target.value)}
-              className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-              Заметка тренера в отчёт ({completedExercises.length} упр. оценено)
-            </label>
-            <input
-              type="text"
-              placeholder="Самочувствие клиента, акценты по тяге..."
-              value={sessionNotes}
-              onChange={(e) => setSessionNotes(e.target.value)}
-              className="w-full px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-          </div>
         </div>
+      </div>
+
+      {/* Collapsible Developer MYOblue-GUI Control Panel */}
+      <div className="shrink-0 mt-1.5">
+        <MyoBlueControlPanel
+          device={equipment.find((d) => d.type === 'myoblue_emg')}
+          onDeviceUpdated={onDeviceUpdated}
+          collapsed={myobluePanelCollapsed}
+          onToggleCollapse={() => toggleBlockCollapsed('myobluePanel')}
+          compact
+        />
       </div>
       </div>
 

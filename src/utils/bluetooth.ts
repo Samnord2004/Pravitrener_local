@@ -6,6 +6,7 @@ import type {
 } from '../types';
 import { apiRequest } from './api';
 import { parseMiScale2Packet } from './miScale2';
+import { MyoBlueFrameDecoder, MYOBLUE_UV_PER_LSB } from './myoblueEngine';
 
 export interface NativeBluetoothBridgeEvent {
   type: 'deviceFound' | 'connected' | 'disconnected' | 'error' | 'data';
@@ -66,6 +67,11 @@ declare global {
         fileName: string;
       }>;
       openGithubUrl?: (url: string) => Promise<boolean>;
+      openMyoBlueWindow?: () => Promise<{
+        ok: boolean;
+        displayCount?: number;
+        onSecondaryDisplay?: boolean;
+      }>;
       bluetooth?: {
         listDevices: () => Promise<{
           platform: 'windows' | 'macos' | 'linux';
@@ -227,7 +233,7 @@ const SERVICE_UUIDS: Record<EquipmentType, (number | string)[]> = {
     TELINK_SPP_SERVICE,
   ],
   xiaomi_scale: [0x181b, 0x181d, 0x180f, 0x180a, 0x1805, MI_SCALE_CUSTOM_CHAR, OKOK_SCALE_SERVICE],
-  myoblue_emg: [0xffe0, 0xfff0, NORDIC_UART_SERVICE, 0x180f],
+  myoblue_emg: [NORDIC_UART_SERVICE, 0xffe0, 0xfff0, 0x180f, 0x180a],
   esp32_limbs: [ESP32_CUSTOM_WEIGHT_SERVICE, 0x181c, 0xffe0, NORDIC_UART_SERVICE, 0x180f],
 };
 
@@ -1082,6 +1088,19 @@ export async function connectRealBleDeviceStream(params: {
           filters: buildBpDeviceFilters(params.nameFilter),
           optionalServices,
         });
+      } else if (params.type === 'myoblue_emg') {
+        device = await bt.requestDevice({
+          filters: [
+            { namePrefix: 'MYOblue' },
+            { namePrefix: 'MYO' },
+            { namePrefix: 'ELEMYO' },
+            { namePrefix: 'EMG' },
+            { services: [NORDIC_UART_SERVICE] },
+            { services: [0xffe0] },
+            { services: [0xfff0] },
+          ],
+          optionalServices,
+        });
       } else {
         device = await bt.requestDevice({
           acceptAllDevices: true,
@@ -1424,9 +1443,35 @@ export async function connectRealBleDeviceStream(params: {
       } else if (params.type === 'myoblue_emg') {
         const resolved = await resolveUartNotifyAndWriteChars(srv);
         writeChar = resolved.writeChar;
+        const myoDecoder = new MyoBlueFrameDecoder();
         const onNotify = (ev: { target: { value?: DataView } }) => {
           const dv = ev.target?.value;
           if (!dv) return;
+          const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+          const frames = myoDecoder.push(bytes);
+          if (frames.length > 0) {
+            for (const f of frames) {
+              const rmsSample =
+                Math.sqrt(
+                  f.samplesUv.reduce((acc, v) => acc + v * v, 0) / Math.max(1, f.samplesUv.length)
+                ) / 1000;
+              params.onPacket({
+                type: 'myoblue_emg',
+                source: 'web_bluetooth',
+                timestamp: new Date().toISOString(),
+                deviceName,
+                batteryPct: f.batteryPct ?? batteryPct,
+                myoblueSensorIndex: f.sensorIndex,
+                myoblueMsgNum: f.msgNum,
+                myoblueBatteryV: f.batteryV,
+                myoblueSamplesUv: f.samplesUv,
+                myoblueRawAdc: f.rawAdc,
+                emgCh1Mv: f.sensorIndex === 0 ? Number(rmsSample.toFixed(3)) : undefined,
+                emgCh2Mv: f.sensorIndex === 1 ? Number(rmsSample.toFixed(3)) : undefined,
+              });
+            }
+            return;
+          }
           const parsed = parseMyoBluePacket(dv);
           if (parsed) {
             params.onPacket({
@@ -1740,10 +1785,12 @@ export async function connectRealBleDeviceStream(params: {
 }
 
 export async function connectEsp32WebSerial(params: {
+  type?: EquipmentType;
   baudRate?: number;
   onPacket: (packet: LiveHardwarePacket) => void;
   onDisconnect: (reason?: string) => void;
 }): Promise<{ result: BlePairResult; handle?: ActiveHardwareHandle }> {
+  const deviceType: EquipmentType = params.type || 'esp32_limbs';
   const nav = navigator as Navigator & {
     serial?: {
       requestPort: () => Promise<{
@@ -1768,16 +1815,18 @@ export async function connectEsp32WebSerial(params: {
 
   try {
     const port = await nav.serial.requestPort();
-    const baudRate = params.baudRate || 115200;
+    const baudRate = params.baudRate || (deviceType === 'myoblue_emg' ? 1000000 : 115200);
     await port.open({ baudRate });
     const info = port.getInfo?.();
+    const labelPrefix = deviceType === 'myoblue_emg' ? 'USB MYOblue Приёмник' : 'USB Тензодатчики';
     const label = info?.usbVendorId
-      ? `USB Тензодатчики (${info.usbVendorId.toString(16)}:${(info.usbProductId || 0).toString(16)})`
-      : `USB Serial (${baudRate} baud)`;
+      ? `${labelPrefix} (${info.usbVendorId.toString(16)}:${(info.usbProductId || 0).toString(16)})`
+      : `${labelPrefix} (${baudRate} baud)`;
 
     let active = true;
     const reader = port.readable?.getReader();
     const decoder = new TextDecoder();
+    const myoDecoder = new MyoBlueFrameDecoder();
     let buffer = '';
 
     (async () => {
@@ -1786,6 +1835,70 @@ export async function connectEsp32WebSerial(params: {
           const { value, done } = await reader.read();
           if (done) break;
           if (!value) continue;
+          if (deviceType === 'myoblue_emg') {
+            const frames = myoDecoder.push(value);
+            if (frames.length > 0) {
+              for (const f of frames) {
+                const rmsMv =
+                  Math.sqrt(
+                    f.samplesUv.reduce((acc, v) => acc + v * v, 0) / Math.max(1, f.samplesUv.length)
+                  ) / 1000;
+                params.onPacket({
+                  type: 'myoblue_emg',
+                  source: 'web_serial',
+                  timestamp: new Date().toISOString(),
+                  deviceName: label,
+                  batteryPct: f.batteryPct,
+                  myoblueSensorIndex: f.sensorIndex,
+                  myoblueMsgNum: f.msgNum,
+                  myoblueBatteryV: f.batteryV,
+                  myoblueSamplesUv: f.samplesUv,
+                  myoblueRawAdc: f.rawAdc,
+                  emgCh1Mv: f.sensorIndex === 0 ? Number(rmsMv.toFixed(3)) : undefined,
+                  emgCh2Mv: f.sensorIndex === 1 ? Number(rmsMv.toFixed(3)) : undefined,
+                });
+              }
+              continue;
+            }
+            // Fallback for ASCII / Arduino ELEMYO sketches streaming text lines
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              const trim = line.trim();
+              if (!trim) continue;
+              const enc = new TextEncoder().encode(trim);
+              const parsed = parseMyoBluePacket(new DataView(enc.buffer));
+              if (parsed) {
+                params.onPacket({
+                  type: 'myoblue_emg',
+                  source: 'web_serial',
+                  timestamp: new Date().toISOString(),
+                  deviceName: label,
+                  emgCh1Mv: parsed.ch1Mv,
+                  emgCh2Mv: parsed.ch2Mv,
+                });
+              } else {
+                const rawAdc = Number(trim);
+                if (Number.isFinite(rawAdc) && rawAdc >= 0 && rawAdc <= 16384) {
+                  const uv = (rawAdc - 8192) * MYOBLUE_UV_PER_LSB;
+                  params.onPacket({
+                    type: 'myoblue_emg',
+                    source: 'web_serial',
+                    timestamp: new Date().toISOString(),
+                    deviceName: label,
+                    myoblueSensorIndex: 0,
+                    myoblueSamplesUv: [uv],
+                    myoblueRawAdc: [Math.round(rawAdc)],
+                    emgCh1Mv: Number((Math.abs(uv) / 1000).toFixed(3)),
+                    emgCh2Mv: 0,
+                  });
+                }
+              }
+            }
+            continue;
+          }
+
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split(/\r?\n/);
           buffer = lines.pop() || '';
@@ -1818,7 +1931,10 @@ export async function connectEsp32WebSerial(params: {
         success: true,
         deviceName: label,
         mode: 'web_serial',
-        message: `Подключён ${label}. Поток 4×HX711 активен.`,
+        message:
+          deviceType === 'myoblue_emg'
+            ? `Подключён ${label}. Поток MYOblue 1000 Hz активен.`
+            : `Подключён ${label}. Поток 4×HX711 активен.`,
       },
       handle: {
         disconnect: async () => {
@@ -2018,6 +2134,8 @@ function base64ToDataView(base64: string): DataView | null {
   }
 }
 
+export const nativeMyoDecoder = new MyoBlueFrameDecoder();
+
 export function decodeNativeBluetoothPayload(params: {
   type: EquipmentType;
   deviceName: string;
@@ -2154,6 +2272,30 @@ export function decodeNativeBluetoothPayload(params: {
 
   if (type === 'myoblue_emg') {
     if (dv) {
+      const frames = nativeMyoDecoder.push(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+      if (frames.length > 0) {
+        for (const f of frames) {
+          const rmsMv =
+            Math.sqrt(
+              f.samplesUv.reduce((acc, v) => acc + v * v, 0) / Math.max(1, f.samplesUv.length)
+            ) / 1000;
+          onPacket({
+            type: 'myoblue_emg',
+            source: 'native_bluetooth',
+            timestamp: ts,
+            deviceName,
+            batteryPct: f.batteryPct,
+            myoblueSensorIndex: f.sensorIndex,
+            myoblueMsgNum: f.msgNum,
+            myoblueBatteryV: f.batteryV,
+            myoblueSamplesUv: f.samplesUv,
+            myoblueRawAdc: f.rawAdc,
+            emgCh1Mv: f.sensorIndex === 0 ? Number(rmsMv.toFixed(3)) : undefined,
+            emgCh2Mv: f.sensorIndex === 1 ? Number(rmsMv.toFixed(3)) : undefined,
+          });
+        }
+        return;
+      }
       const parsed = parseMyoBluePacket(dv);
       if (parsed) {
         onPacket({
