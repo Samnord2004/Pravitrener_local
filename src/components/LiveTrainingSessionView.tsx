@@ -93,6 +93,8 @@ interface LiveSessionProps {
   activeBooking: Booking | null;
   initialProgramId?: string | null;
   openFinishModalSignal?: number;
+  externalFontScale?: number;
+  onExternalFontScaleChange?: (scale: number) => void;
   onActiveSessionStateChange?: (state: ActiveLiveSessionBannerState) => void;
   onSessionSaved: (session: TrainingSessionRecord) => void;
   onClientUpdated?: (client: ClientProfile) => void;
@@ -250,6 +252,8 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
   activeBooking,
   initialProgramId,
   openFinishModalSignal,
+  externalFontScale,
+  onExternalFontScaleChange,
   onActiveSessionStateChange,
   onSessionSaved,
   onClientUpdated,
@@ -345,6 +349,18 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
   const [layoutPrefs, setLayoutPrefs] = useState<LiveSessionLayoutPrefs>(() =>
     loadLayoutPrefs(currentUser.id)
   );
+  const effectiveFontScale = externalFontScale ?? layoutPrefs.fontScale;
+  const updateSessionFontScale = (nextScale: number) => {
+    const clamped = Number(clampNum(nextScale, 0.85, 1.5, DEFAULT_LAYOUT_PREFS.fontScale).toFixed(2));
+    setLayoutPrefs((prev) => ({ ...prev, fontScale: clamped }));
+    onExternalFontScaleChange?.(clamped);
+  };
+  useEffect(() => {
+    if (externalFontScale === undefined) return;
+    setLayoutPrefs((prev) =>
+      prev.fontScale === externalFontScale ? prev : { ...prev, fontScale: externalFontScale }
+    );
+  }, [externalFontScale]);
   const [activeResize, setActiveResize] = useState<'left' | 'right' | 'lower' | 'bottomSplit' | null>(
     null
   );
@@ -1445,7 +1461,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
 
       const res = useArmedHandle
         ? await waitForNextBpReading({
-            timeoutMs: 60000,
+            timeoutMs: 95000,
             onProgress: (msg) => {
               setBpBleStatus((prev) => ({ phase, deviceName: prev?.deviceName, progressMsg: msg }));
             },
@@ -1677,14 +1693,14 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
     layoutPrefs.rightWidthPx !== DEFAULT_LAYOUT_PREFS.rightWidthPx ||
     layoutPrefs.lowerHeightPx !== DEFAULT_LAYOUT_PREFS.lowerHeightPx ||
     layoutPrefs.bottomLeftPct !== DEFAULT_LAYOUT_PREFS.bottomLeftPct ||
-    layoutPrefs.fontScale !== DEFAULT_LAYOUT_PREFS.fontScale;
+    effectiveFontScale !== DEFAULT_LAYOUT_PREFS.fontScale;
 
   const sessionCssVars = {
     '--ls-left-w': `${layoutPrefs.leftWidthPx}px`,
     '--ls-right-w': `${layoutPrefs.rightWidthPx}px`,
     '--ls-lower-h': `${layoutPrefs.lowerHeightPx}px`,
     '--ls-bottom-left-w': `${layoutPrefs.bottomLeftPct}%`,
-    '--ls-font-scale': String(layoutPrefs.fontScale),
+    '--ls-font-scale': String(effectiveFontScale),
   } as React.CSSProperties;
 
   return (
@@ -1704,13 +1720,8 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             <span className="text-slate-500 mr-0.5 hidden sm:inline">Шрифт:</span>
             <button
               type="button"
-              disabled={layoutPrefs.fontScale <= 0.85}
-              onClick={() =>
-                setLayoutPrefs((prev) => ({
-                  ...prev,
-                  fontScale: Number(Math.max(0.85, prev.fontScale - 0.05).toFixed(2)),
-                }))
-              }
+              disabled={effectiveFontScale <= 0.85}
+              onClick={() => updateSessionFontScale(effectiveFontScale - 0.05)}
               title="Уменьшить шрифт"
               className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
             >
@@ -1718,21 +1729,16 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setLayoutPrefs((prev) => ({ ...prev, fontScale: 1 }))}
+              onClick={() => updateSessionFontScale(1)}
               title="Нажмите, чтобы вернуть масштаб шрифта 100%"
               className="min-w-[38px] text-center font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums cursor-pointer"
             >
-              {Math.round(layoutPrefs.fontScale * 100)}%
+              {Math.round(effectiveFontScale * 100)}%
             </button>
             <button
               type="button"
-              disabled={layoutPrefs.fontScale >= 1.5}
-              onClick={() =>
-                setLayoutPrefs((prev) => ({
-                  ...prev,
-                  fontScale: Number(Math.min(1.5, prev.fontScale + 0.05).toFixed(2)),
-                }))
-              }
+              disabled={effectiveFontScale >= 1.5}
+              onClick={() => updateSessionFontScale(effectiveFontScale + 0.05)}
               title="Увеличить шрифт"
               className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
             >
@@ -1770,7 +1776,10 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
           {layoutDirty && (
             <button
               type="button"
-              onClick={() => setLayoutPrefs(DEFAULT_LAYOUT_PREFS)}
+              onClick={() => {
+                setLayoutPrefs(DEFAULT_LAYOUT_PREFS);
+                onExternalFontScaleChange?.(DEFAULT_LAYOUT_PREFS.fontScale);
+              }}
               title="Сбросить размеры окон и масштаб шрифта по умолчанию"
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >

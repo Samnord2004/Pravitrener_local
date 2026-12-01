@@ -5,8 +5,11 @@ import {
   ClipboardList,
   Newspaper,
   History,
-  ShieldAlert,
-  Lock,
+  MessageSquare,
+  UserPlus,
+  Phone,
+  Mail,
+  MessageCircle,
   Play,
   CheckCircle2,
   Plus,
@@ -43,6 +46,7 @@ import type {
   EquipmentDevice,
   Exercise,
   LegalAcceptanceRecord,
+  MessengerMessage,
   PaymentStatus,
   RatingReview,
   Studio,
@@ -97,8 +101,14 @@ interface TrainerPortalProps {
   programs: WorkoutProgram[];
   clientSubscriptions: ClientSubscription[];
   trainerPosts: TrainerBlogPost[];
+  messengerMessages?: MessengerMessage[];
   reviews?: RatingReview[];
   brandName?: string;
+  controlledTab?: TrainerTab;
+  onControlledTabChange?: (tab: TrainerTab) => void;
+  onMessengerMessageAdded?: (msg: MessengerMessage) => void;
+  onMessengerMarkedRead?: (clientId?: string) => void;
+  onClientAdded?: (c: ClientProfile) => void;
   onLegalAccepted?: (res: { user: UserAccount; record: LegalAcceptanceRecord }) => void;
   scaleDevice?: EquipmentDevice;
   onDeviceUpdated?: (dev: EquipmentDevice) => void;
@@ -124,7 +134,15 @@ interface TrainerPortalProps {
   onLaunchProgramInSession: (programId: string) => void;
 }
 
-type TrainerTab = 'schedule' | 'clients' | 'exercises' | 'programs' | 'blog' | 'history' | 'profile';
+type TrainerTab =
+  | 'schedule'
+  | 'clients'
+  | 'chat'
+  | 'exercises'
+  | 'programs'
+  | 'blog'
+  | 'history'
+  | 'profile';
 
 const DAYS_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const DAYS_FULL = [
@@ -165,8 +183,14 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   programs,
   clientSubscriptions,
   trainerPosts,
+  messengerMessages = [],
   reviews = [],
   brandName,
+  controlledTab,
+  onControlledTabChange,
+  onMessengerMessageAdded,
+  onMessengerMarkedRead,
+  onClientAdded,
   onLegalAccepted,
   scaleDevice,
   onDeviceUpdated,
@@ -191,7 +215,12 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   onStartLiveSession,
   onLaunchProgramInSession,
 }) => {
-  const [tab, setTab] = useState<TrainerTab>('schedule');
+  const [internalTab, setInternalTab] = useState<TrainerTab>('schedule');
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: TrainerTab) => {
+    setInternalTab(next);
+    onControlledTabChange?.(next);
+  };
   const [showLegalModal, setShowLegalModal] = useState(false);
   const trainersList = useMemo(
     () => users.filter((u) => u.role === 'trainer'),
@@ -211,12 +240,35 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   const [bookingFilter, setBookingFilter] = useState<'today' | 'upcoming' | 'all'>('upcoming');
   const todayStr = new Date().toISOString().slice(0, 10);
 
-  // Clients (No-copy protected) state
+  // Clients (No-copy / no-export protected) state
   const [clientQuery, setClientQuery] = useState('');
   const [selectedClientId, setSelectedClientId] = useState<string>(clients[0]?.id || '');
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [noteText, setNoteText] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+
+  // New client creation modal state
+  const [showAddClientModal, setShowAddClientModal] = useState(false);
+  const [newClName, setNewClName] = useState('');
+  const [newClGender, setNewClGender] = useState<'male' | 'female'>('male');
+  const [newClBirthDate, setNewClBirthDate] = useState('1990-05-15');
+  const [newClPhone, setNewClPhone] = useState('');
+  const [newClEmail, setNewClEmail] = useState('');
+  const [newClTg, setNewClTg] = useState('');
+  const [newClStudioId, setNewClStudioId] = useState(
+    () => activeTrainer.studioId || studios[0]?.id || ''
+  );
+  const [newClGoal, setNewClGoal] = useState('');
+  const [newClContra, setNewClContra] = useState('');
+  const [creatingClient, setCreatingClient] = useState(false);
+  const [createClientError, setCreateClientError] = useState('');
+
+  // General & direct client chat state
+  const [chatTargetId, setChatTargetId] = useState<string>('general_chat');
+  const [chatSearch, setChatSearch] = useState('');
+  const [chatReplyText, setChatReplyText] = useState('');
+  const [sendingChatReply, setSendingChatReply] = useState(false);
+  const [chatError, setChatError] = useState('');
 
   // Live Mi Body Composition Scale 2 BLE anthropometry state
   const liveSensors = useHardwareTelemetry();
@@ -443,12 +495,151 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   const todayJsDay = new Date().getDay();
   const todayMonDay = todayJsDay === 0 ? 6 : todayJsDay - 1;
 
-  // No-copy event blocker for client data zone
+  // No-copy event blocker for client data zone (still allows typing inside inputs)
   const blockCopyProps = {
     onCopy: (e: React.ClipboardEvent) => e.preventDefault(),
     onCut: (e: React.ClipboardEvent) => e.preventDefault(),
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
     onDragStart: (e: React.DragEvent) => e.preventDefault(),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'a', 's', 'p'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+    },
+  };
+
+  const unreadChatCount = useMemo(
+    () => messengerMessages.filter((m) => m.direction === 'inbound' && !m.readByAdmin).length,
+    [messengerMessages]
+  );
+
+  const generalChatMessages = useMemo(
+    () => messengerMessages.filter((m) => m.clientId === 'general_chat'),
+    [messengerMessages]
+  );
+
+  const generalChatUnread = useMemo(
+    () =>
+      generalChatMessages.filter((m) => m.direction === 'inbound' && !m.readByAdmin).length,
+    [generalChatMessages]
+  );
+
+  const chatClientThreads = useMemo(() => {
+    const q = chatSearch.trim().toLowerCase();
+    return trainerClients
+      .map((cl) => {
+        const msgs = messengerMessages.filter((m) => m.clientId === cl.id);
+        const lastMsg = msgs[msgs.length - 1];
+        const unread = msgs.filter((m) => m.direction === 'inbound' && !m.readByAdmin).length;
+        return { client: cl, msgs, lastMsg, unread };
+      })
+      .filter((row) => !q || row.client.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (a.unread !== b.unread) return b.unread - a.unread;
+        const ta = a.lastMsg?.sentAt || '';
+        const tb = b.lastMsg?.sentAt || '';
+        return tb.localeCompare(ta);
+      });
+  }, [trainerClients, messengerMessages, chatSearch]);
+
+  const activeChatClient = useMemo(
+    () =>
+      chatTargetId === 'general_chat'
+        ? undefined
+        : trainerClients.find((c) => c.id === chatTargetId),
+    [chatTargetId, trainerClients]
+  );
+
+  const activeChatMessages = useMemo(
+    () => messengerMessages.filter((m) => m.clientId === chatTargetId),
+    [messengerMessages, chatTargetId]
+  );
+
+  const handleSelectChatTarget = async (targetId: string) => {
+    setChatTargetId(targetId);
+    setChatError('');
+    const hasUnread = messengerMessages.some(
+      (m) => m.clientId === targetId && m.direction === 'inbound' && !m.readByAdmin
+    );
+    if (hasUnread) {
+      try {
+        await apiRequest('/api/messenger/mark-read', {
+          method: 'POST',
+          body: JSON.stringify({ clientId: targetId }),
+        });
+        onMessengerMarkedRead?.(targetId);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleSendTrainerChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatReplyText.trim()) return;
+    setSendingChatReply(true);
+    setChatError('');
+    try {
+      const msg = await apiRequest<MessengerMessage>('/api/messenger/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          clientId: chatTargetId,
+          channel: 'web_chat',
+          text: chatReplyText.trim(),
+        }),
+      });
+      onMessengerMessageAdded?.(msg);
+      onMessengerMarkedRead?.(chatTargetId);
+      setChatReplyText('');
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Не удалось отправить сообщение');
+    } finally {
+      setSendingChatReply(false);
+    }
+  };
+
+  const handleCreateTrainerClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newClName.trim()) {
+      setCreateClientError('Введите ФИО клиента');
+      return;
+    }
+    setCreatingClient(true);
+    setCreateClientError('');
+    try {
+      const created = await apiRequest<ClientProfile>('/api/clients', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newClName.trim(),
+          gender: newClGender,
+          birthDate: newClBirthDate,
+          phone: newClPhone.trim(),
+          email: newClEmail.trim(),
+          telegram: newClTg.trim(),
+          studioId: newClStudioId || activeTrainer.studioId || studios[0]?.id,
+          goal: newClGoal.trim(),
+          contraindications: newClContra.trim(),
+        }),
+      });
+      onClientAdded?.(created);
+      setSelectedClientId(created.id);
+      setShowAddClientModal(false);
+      setNewClName('');
+      setNewClGender('male');
+      setNewClBirthDate('1990-05-15');
+      setNewClPhone('');
+      setNewClEmail('');
+      setNewClTg('');
+      setNewClGoal('');
+      setNewClContra('');
+    } catch (err) {
+      setCreateClientError(err instanceof Error ? err.message : 'Не удалось создать клиента');
+    } finally {
+      setCreatingClient(false);
+    }
   };
 
   const handleConfirmBooking = async (bk: Booking) => {
@@ -1036,10 +1227,6 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                 average={activeTrainerStats.average}
                 count={activeTrainerStats.count}
               />
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold st-accent-soft">
-                <Lock className="w-3 h-3" />
-                База клиентов защищена
-              </span>
             </div>
             <div className="text-xs st-muted truncate">
               Приложение тренера (PWA) · {trainerStudio?.name || 'Студия'} · Записей активно:{' '}
@@ -1076,32 +1263,39 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
         </div>
       </div>
 
-      {/* Desktop Section Tabs */}
-      <div className="hidden lg:flex flex-wrap items-center gap-1 p-1 st-surface-muted rounded-lg border st-border w-fit">
-        {(
-          [
-            ['schedule', `График и записи (${activeBookingsCount})`, CalendarClock],
-            ['clients', `Мои клиенты (${trainerClients.length})`, Users],
-            ['exercises', `База упражнений (${exercises.length})`, Dumbbell],
-            ['programs', `Программы (${visiblePrograms.length})`, ClipboardList],
-            ['blog', `Блог для соцсетей (${visiblePosts.length})`, Newspaper],
-            ['history', `Проведённые (${trainerSessions.length})`, History],
-            ['profile', 'Мой профиль (О себе)', UserCheck],
-          ] as const
-        ).map(([k, label, Icon]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setTab(k)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
-              tab === k ? 'st-surface shadow-sm font-semibold' : 'st-muted hover:opacity-90'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
+      {/* Desktop Section Tabs (shown only when Owner opens Trainer PWA inside a single tab) */}
+      {!controlledTab && (
+        <div className="hidden lg:flex flex-wrap items-center gap-1 p-1 st-surface-muted rounded-lg border st-border w-fit">
+          {(
+            [
+              ['schedule', `График и записи (${activeBookingsCount})`, CalendarClock],
+              ['clients', `Мои клиенты (${trainerClients.length})`, Users],
+              [
+                'chat',
+                unreadChatCount > 0 ? `Общий чат (+${unreadChatCount})` : 'Общий чат с клиентами',
+                MessageSquare,
+              ],
+              ['exercises', `База упражнений (${exercises.length})`, Dumbbell],
+              ['programs', `Программы (${visiblePrograms.length})`, ClipboardList],
+              ['blog', `Блог для соцсетей (${visiblePosts.length})`, Newspaper],
+              ['history', `Проведённые (${trainerSessions.length})`, History],
+              ['profile', 'Мой профиль (О себе)', UserCheck],
+            ] as const
+          ).map(([k, label, Icon]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setTab(k)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                tab === k ? 'st-surface shadow-sm font-semibold' : 'st-muted hover:opacity-90'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* TAB 1: WORK SCHEDULE & ACTIVE BOOKINGS */}
       {tab === 'schedule' && (
@@ -1297,31 +1491,35 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
         </div>
       )}
 
-      {/* TAB 2: MY CLIENTS (STRICT NO-COPY PROTECTION) */}
+      {/* TAB 2: MY CLIENTS (VISIBLE CONTACTS, STRICT NO-COPY & NO-EXPORT) */}
       {tab === 'clients' && (
-        <div className="space-y-4" {...blockCopyProps}>
-          {/* Security Notice Banner */}
-          <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/30 p-3.5 flex items-start gap-3 select-none">
-            <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="text-xs leading-relaxed text-amber-950 dark:text-amber-100">
-              <span className="font-semibold">Защита базы клиентов активна:</span> показаны
-              только ваши закреплённые клиенты. Телефон, E-mail и Telegram скрыты на сервере,
-              копирование текста, перетаскивание и экспорт контактной базы заблокированы.
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 select-none">
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 select-none" {...blockCopyProps}>
             {/* Client List */}
             <div className="lg:col-span-4 rounded-xl st-surface border st-border p-4 space-y-3">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 st-muted absolute left-3 top-3" />
-                <input
-                  type="text"
-                  value={clientQuery}
-                  onChange={(e) => setClientQuery(e.target.value)}
-                  placeholder="Поиск по ФИО или цели..."
-                  className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border st-border st-surface"
-                />
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 st-muted absolute left-3 top-3" />
+                  <input
+                    type="text"
+                    value={clientQuery}
+                    onChange={(e) => setClientQuery(e.target.value)}
+                    placeholder="Поиск по ФИО или цели..."
+                    className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border st-border st-surface select-text"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateClientError('');
+                    setNewClStudioId(activeTrainer.studioId || studios[0]?.id || '');
+                    setShowAddClientModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg st-accent-bg text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Новый клиент</span>
+                </button>
               </div>
 
               <div className="space-y-1.5 max-h-[540px] overflow-y-auto pr-1">
@@ -1421,9 +1619,22 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                       <p className="text-xs st-muted mt-1.5">
                         Цель: <span className="font-medium">{selectedClient.goal}</span>
                       </p>
-                      <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md st-surface-muted border st-border text-[11px] st-muted">
-                        <Lock className="w-3 h-3 text-amber-600" />
-                        <span>Телефон / E-mail / Telegram: Скрыто (защита базы)</span>
+                      <div
+                        className="mt-2.5 flex flex-wrap items-center gap-2 select-none"
+                        {...blockCopyProps}
+                      >
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md st-surface-muted border st-border text-[11px]">
+                          <Phone className="w-3 h-3 st-accent-text shrink-0" />
+                          <span className="font-mono">{selectedClient.phone || 'Телефон не указан'}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md st-surface-muted border st-border text-[11px]">
+                          <MessageCircle className="w-3 h-3 st-accent-text shrink-0" />
+                          <span className="font-mono">{selectedClient.telegram || 'Telegram не указан'}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md st-surface-muted border st-border text-[11px]">
+                          <Mail className="w-3 h-3 st-accent-text shrink-0" />
+                          <span className="font-mono">{selectedClient.email || 'E-mail не указан'}</span>
+                        </span>
                       </div>
                     </div>
 
@@ -2015,6 +2226,187 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: GENERAL CLIENT CHAT FOR TRAINER */}
+      {tab === 'chat' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Left: General Chat + Clients List */}
+          <div className="lg:col-span-4 rounded-xl st-surface border st-border p-4 space-y-3 select-none" {...blockCopyProps}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold">Диалоги с клиентами</h3>
+              {unreadChatCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold st-accent-bg">
+                  +{unreadChatCount}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSelectChatTarget('general_chat')}
+              className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                chatTargetId === 'general_chat'
+                  ? 'st-accent-soft border-current'
+                  : 'st-border st-surface-muted hover:opacity-90'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-xs">
+                  <Users className="w-3.5 h-3.5 st-accent-text" />
+                  <span>Общий чат (все клиенты)</span>
+                </span>
+                {generalChatUnread > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold st-accent-bg">
+                    +{generalChatUnread}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] st-muted mt-1 truncate">
+                {generalChatMessages.length > 0
+                  ? `${generalChatMessages[generalChatMessages.length - 1].senderName}: ${
+                      generalChatMessages[generalChatMessages.length - 1].text
+                    }`
+                  : 'Общие объявления, вопросы и ответы для всех клиентов'}
+              </div>
+            </button>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 st-muted absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={chatSearch}
+                onChange={(e) => setChatSearch(e.target.value)}
+                placeholder="Поиск клиента..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border st-border st-surface select-text"
+              />
+            </div>
+
+            <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+              {chatClientThreads.map(({ client, lastMsg, unread }) => {
+                const active = chatTargetId === client.id;
+                return (
+                  <button
+                    key={client.id}
+                    type="button"
+                    onClick={() => handleSelectChatTarget(client.id)}
+                    className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'st-accent-soft border-current'
+                        : 'st-border st-surface hover:opacity-90'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-xs truncate">{client.name}</span>
+                      {unread > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold st-accent-bg shrink-0">
+                          +{unread}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] st-muted mt-0.5 truncate">
+                      {lastMsg ? `${lastMsg.senderName}: ${lastMsg.text}` : client.goal}
+                    </div>
+                  </button>
+                );
+              })}
+              {chatClientThreads.length === 0 && (
+                <div className="py-6 text-center text-xs st-muted">Клиенты не найдены.</div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Active Chat Stream */}
+          <div className="lg:col-span-8 rounded-xl st-surface border st-border p-5 flex flex-col justify-between gap-4 min-h-[460px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b st-border pb-3">
+              <div>
+                <h3 className="font-display text-base font-bold">
+                  {chatTargetId === 'general_chat'
+                    ? 'Общий чат с клиентами'
+                    : activeChatClient?.name || 'Чат с клиентом'}
+                </h3>
+                <div className="text-xs st-muted">
+                  {chatTargetId === 'general_chat'
+                    ? 'Сообщения видны всем клиентам в личном кабинете PWA'
+                    : 'Личная переписка с клиентом через кабинет PWA'}
+                </div>
+              </div>
+              {activeChatMessages.some((m) => m.direction === 'inbound' && !m.readByAdmin) && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectChatTarget(chatTargetId)}
+                  className="px-3 py-1.5 rounded-lg border st-border text-xs font-medium cursor-pointer hover:opacity-90"
+                >
+                  Отметить прочитанным
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+              {activeChatMessages.map((m) => {
+                const isTrainerOrStaff = m.direction === 'outbound';
+                return (
+                  <div
+                    key={m.id}
+                    className={`flex flex-col ${isTrainerOrStaff ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-xl px-3.5 py-2 text-xs space-y-1 border ${
+                        isTrainerOrStaff
+                          ? 'st-accent-bg border-transparent'
+                          : 'st-surface-muted st-border'
+                      }`}
+                    >
+                      <div
+                        className={`text-[10px] font-mono ${
+                          isTrainerOrStaff ? 'text-white/75' : 'st-muted'
+                        }`}
+                      >
+                        {m.senderName} · {m.sentAt}
+                      </div>
+                      <div className="whitespace-pre-wrap leading-relaxed">{m.text}</div>
+                    </div>
+                  </div>
+                );
+              })}
+              {activeChatMessages.length === 0 && (
+                <div className="py-12 text-center text-xs st-muted">
+                  {chatTargetId === 'general_chat'
+                    ? 'В общем чате пока нет сообщений. Напишите объявление или приветствие клиентам.'
+                    : 'Переписка с клиентом пока пуста. Отправьте первое сообщение.'}
+                </div>
+              )}
+            </div>
+
+            {chatError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                {chatError}
+              </div>
+            )}
+
+            <form onSubmit={handleSendTrainerChat} className="flex gap-2 pt-2 border-t st-border">
+              <input
+                type="text"
+                value={chatReplyText}
+                onChange={(e) => setChatReplyText(e.target.value)}
+                placeholder={
+                  chatTargetId === 'general_chat'
+                    ? 'Написать всем клиентам в общий чат...'
+                    : `Написать клиенту ${activeChatClient?.name || ''}...`
+                }
+                className="flex-1 px-3 py-2 text-xs rounded-lg border st-border st-surface"
+              />
+              <button
+                type="submit"
+                disabled={sendingChatReply || !chatReplyText.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingChatReply ? 'Отправка...' : 'Отправить'}</span>
+              </button>
+            </form>
           </div>
         </div>
       )}
@@ -3239,11 +3631,12 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
       )}
 
       {/* Mobile Bottom Thumb-Zone Navigation for Trainer PWA */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 st-surface backdrop-blur-md border-t st-border grid grid-cols-7 h-16">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 st-surface backdrop-blur-md border-t st-border flex items-center overflow-x-auto h-16 px-1">
         {(
           [
             ['schedule', 'График', CalendarClock],
             ['clients', 'Клиенты', Users],
+            ['chat', unreadChatCount > 0 ? `Чат (${unreadChatCount})` : 'Чат', MessageSquare],
             ['exercises', 'Упражн.', Dumbbell],
             ['programs', 'Прогр.', ClipboardList],
             ['blog', 'Блог', Newspaper],
@@ -3255,7 +3648,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
             key={k}
             type="button"
             onClick={() => setTab(k)}
-            className={`flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium ${
+            className={`flex-1 min-w-[60px] flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium ${
               tab === k ? 'st-accent-text font-semibold' : 'st-muted'
             }`}
           >
@@ -3264,6 +3657,162 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
           </button>
         ))}
       </nav>
+
+      {/* Modal: Create New Client (Trainer) */}
+      {showAddClientModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4"
+          onClick={() => setShowAddClientModal(false)}
+        >
+          <form
+            onSubmit={handleCreateTrainerClient}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[calc(100dvh-1.5rem)] rounded-xl st-surface border st-border shadow-xl flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 px-5 py-4 border-b st-border shrink-0">
+              <h3 className="font-display text-base font-bold">Новый клиент тренера</h3>
+              <button
+                type="button"
+                aria-label="Закрыть"
+                onClick={() => setShowAddClientModal(false)}
+                className="p-1.5 rounded-lg border st-border cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 overflow-y-auto text-xs">
+              <div>
+                <label className="block text-[11px] font-medium st-muted mb-1">ФИО клиента *</label>
+                <input
+                  type="text"
+                  required
+                  value={newClName}
+                  onChange={(e) => setNewClName(e.target.value)}
+                  placeholder="Иванов Сергей Петрович"
+                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium st-muted mb-1">Телефон</label>
+                  <input
+                    type="text"
+                    value={newClPhone}
+                    onChange={(e) => setNewClPhone(e.target.value)}
+                    placeholder="+7 (999) 000-00-00"
+                    className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium st-muted mb-1">Telegram</label>
+                  <input
+                    type="text"
+                    value={newClTg}
+                    onChange={(e) => setNewClTg(e.target.value)}
+                    placeholder="@username"
+                    className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium st-muted mb-1">E-mail</label>
+                <input
+                  type="email"
+                  value={newClEmail}
+                  onChange={(e) => setNewClEmail(e.target.value)}
+                  placeholder="client@example.ru"
+                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium st-muted mb-1">Пол</label>
+                  <select
+                    value={newClGender}
+                    onChange={(e) => setNewClGender(e.target.value as 'male' | 'female')}
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border st-border st-surface-muted"
+                  >
+                    <option value="male">Мужской</option>
+                    <option value="female">Женский</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium st-muted mb-1">Дата рождения</label>
+                  <input
+                    type="date"
+                    value={newClBirthDate}
+                    onChange={(e) => setNewClBirthDate(e.target.value)}
+                    className="w-full px-2 py-2 text-xs font-mono rounded-lg border st-border st-surface-muted"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium st-muted mb-1">Студия</label>
+                  <select
+                    value={newClStudioId}
+                    onChange={(e) => setNewClStudioId(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border st-border st-surface-muted"
+                  >
+                    {studios.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium st-muted mb-1">Цель тренировок</label>
+                <input
+                  type="text"
+                  value={newClGoal}
+                  onChange={(e) => setNewClGoal(e.target.value)}
+                  placeholder="Общее вытяжение и декомпрессия"
+                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium st-muted mb-1">Противопоказания / особенности</label>
+                <input
+                  type="text"
+                  value={newClContra}
+                  onChange={(e) => setNewClContra(e.target.value)}
+                  placeholder="Нет данных"
+                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                />
+              </div>
+
+              {createClientError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  {createClientError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t st-border flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowAddClientModal(false)}
+                className="px-3.5 py-2 rounded-lg border st-border text-xs font-medium cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={creatingClient}
+                className="px-4 py-2 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {creatingClient ? 'Создание...' : 'Создать клиента'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {showLegalModal && (
         <LegalAgreementsModal

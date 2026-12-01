@@ -140,41 +140,54 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
   const [showNewTpl, setShowNewTpl] = useState(false);
   const [newTplName, setNewTplName] = useState('');
 
+  const normalizeSettings = (raw?: MessagingSettings): MessagingSettings => ({
+    email: raw?.email || {
+      enabled: false,
+      host: 'smtp.yandex.ru',
+      port: 465,
+      secure: true,
+      user: '',
+      password: '',
+      fromName: 'Студия ЭТАЛОН ПРАВИЛО',
+      fromEmail: '',
+    },
+    telegram: raw?.telegram || {
+      enabled: false,
+      botUsername: '@etalon_pravilo_bot',
+      botToken: '',
+      webhookSecret: 'etalon-tg-hook-2026',
+      autoConfirmBooking: true,
+    },
+    whatsapp: raw?.whatsapp || {
+      enabled: false,
+      provider: 'cloud_api',
+      phoneNumberId: '',
+      accessToken: '',
+      webhookUrl: '',
+      businessPhone: '+7 (495) 120-88-10',
+    },
+    max: raw?.max || {
+      enabled: false,
+      botUsername: '',
+      botToken: '',
+      webhookSecret: '',
+    },
+    vk: raw?.vk || {
+      enabled: false,
+      groupId: '',
+      groupName: '',
+      accessToken: '',
+      confirmationCode: '',
+      secret: '',
+    },
+  });
+
   // --- INTEGRATION SETTINGS STATE ---
-  const [cfg, setCfg] = useState<MessagingSettings>(
-    () =>
-      messagingSettings || {
-        email: {
-          enabled: false,
-          host: 'smtp.yandex.ru',
-          port: 465,
-          secure: true,
-          user: '',
-          password: '',
-          fromName: 'Студия ЭТАЛОН ПРАВИЛО',
-          fromEmail: '',
-        },
-        telegram: {
-          enabled: false,
-          botUsername: '@etalon_pravilo_bot',
-          botToken: '',
-          webhookSecret: 'etalon-tg-hook-2026',
-          autoConfirmBooking: true,
-        },
-        whatsapp: {
-          enabled: false,
-          provider: 'cloud_api',
-          phoneNumberId: '',
-          accessToken: '',
-          webhookUrl: '',
-          businessPhone: '+7 (495) 120-88-10',
-        },
-      }
-  );
+  const [cfg, setCfg] = useState<MessagingSettings>(() => normalizeSettings(messagingSettings));
 
   useEffect(() => {
     if (messagingSettings) {
-      setCfg(messagingSettings);
+      setCfg(normalizeSettings(messagingSettings));
     }
   }, [messagingSettings]);
 
@@ -468,11 +481,55 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
         '/api/messaging/test-telegram',
         { method: 'POST' }
       );
-      setCfg(res.settings);
+      setCfg(normalizeSettings(res.settings));
       onMessagingSettingsUpdated(res.settings);
       setCfgStatus({ ok: true, text: res.message });
     } catch (err) {
       setCfgStatus({ ok: false, text: err instanceof Error ? err.message : 'Ошибка проверки Telegram' });
+    } finally {
+      setCfgSaving(false);
+    }
+  };
+
+  const testMaxBot = async () => {
+    setCfgSaving(true);
+    setCfgStatus(null);
+    try {
+      await apiRequest('/api/messaging/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ max: cfg.max }),
+      });
+      const res = await apiRequest<{ ok: boolean; message: string; settings: MessagingSettings }>(
+        '/api/messaging/test-max',
+        { method: 'POST' }
+      );
+      setCfg(normalizeSettings(res.settings));
+      onMessagingSettingsUpdated(res.settings);
+      setCfgStatus({ ok: true, text: res.message });
+    } catch (err) {
+      setCfgStatus({ ok: false, text: err instanceof Error ? err.message : 'Ошибка проверки MAX' });
+    } finally {
+      setCfgSaving(false);
+    }
+  };
+
+  const testVkBot = async () => {
+    setCfgSaving(true);
+    setCfgStatus(null);
+    try {
+      await apiRequest('/api/messaging/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ vk: cfg.vk }),
+      });
+      const res = await apiRequest<{ ok: boolean; message: string; settings: MessagingSettings }>(
+        '/api/messaging/test-vk',
+        { method: 'POST' }
+      );
+      setCfg(normalizeSettings(res.settings));
+      onMessagingSettingsUpdated(res.settings);
+      setCfgStatus({ ok: true, text: res.message });
+    } catch (err) {
+      setCfgStatus({ ok: false, text: err instanceof Error ? err.message : 'Ошибка проверки VK' });
     } finally {
       setCfgSaving(false);
     }
@@ -486,6 +543,10 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
         return 'Telegram';
       case 'whatsapp':
         return 'WhatsApp';
+      case 'max':
+        return 'MAX';
+      case 'vk':
+        return 'VK';
       case 'push':
         return 'Web Push';
       case 'web_chat':
@@ -506,6 +567,8 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
   const fullBookingUrl = `${window.location.origin}/${generatedBookingQuery}`;
   const tgWebhookUrl = `${window.location.origin}/api/webhooks/telegram`;
   const waWebhookUrl = `${window.location.origin}/api/webhooks/whatsapp`;
+  const maxWebhookUrl = `${window.location.origin}/api/webhooks/max`;
+  const vkWebhookUrl = `${window.location.origin}/api/webhooks/vk`;
 
   return (
     <div className="space-y-5">
@@ -579,7 +642,8 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
         <div className="flex flex-wrap items-center gap-3 text-xs font-mono st-muted">
           <span>
             SMTP: {cfg.email.enabled ? 'вкл.' : 'ожидает'} · TG: {cfg.telegram.enabled ? 'вкл.' : 'ожидает'} · WA:{' '}
-            {cfg.whatsapp.enabled ? 'вкл.' : 'ожидает'}
+            {cfg.whatsapp.enabled ? 'вкл.' : 'ожидает'} · MAX: {cfg.max?.enabled ? 'вкл.' : 'ожидает'} · VK:{' '}
+            {cfg.vk?.enabled ? 'вкл.' : 'ожидает'}
           </span>
         </div>
       </div>
@@ -604,12 +668,14 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                   className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border st-border st-surface"
                 />
               </div>
-              <div className="flex items-center gap-1 p-1 rounded-lg st-surface-muted">
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg st-surface-muted">
                 {(
                   [
                     ['all', 'Все'],
                     ['telegram', 'Telegram'],
                     ['whatsapp', 'WhatsApp'],
+                    ['max', 'MAX'],
+                    ['vk', 'VK'],
                     ['web_chat', 'PWA'],
                   ] as const
                 ).map(([key, label]) => (
@@ -617,7 +683,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                     key={key}
                     type="button"
                     onClick={() => setChatChannelFilter(key)}
-                    className={`flex-1 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                    className={`flex-1 min-w-[52px] py-1 px-1.5 text-[11px] font-medium rounded-md cursor-pointer ${
                       chatChannelFilter === key ? 'st-surface shadow-sm font-semibold' : 'st-muted'
                     }`}
                   >
@@ -669,8 +735,10 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                   <div>
                     <div className="font-display text-base font-bold">{activeChatClient.name}</div>
                     <div className="text-xs st-muted font-mono">
-                      {activeChatClient.telegram || 'Telegram не указан'} · {activeChatClient.phone} ·{' '}
-                      {activeChatClient.email}
+                      {activeChatClient.telegram || 'Telegram не указан'} · {activeChatClient.phone || 'тел. не указан'}
+                      {activeChatClient.max ? ` · MAX: ${activeChatClient.max}` : ''}
+                      {activeChatClient.vk ? ` · VK: ${activeChatClient.vk}` : ''}
+                      {activeChatClient.email ? ` · ${activeChatClient.email}` : ''}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -741,11 +809,13 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                 {/* Reply Composer */}
                 <form onSubmit={handleSendChatReply} className="p-4 border-t st-border space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 p-1 rounded-lg st-surface-muted">
+                    <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg st-surface-muted">
                       {(
                         [
                           ['telegram', 'Telegram'],
                           ['whatsapp', 'WhatsApp'],
+                          ['max', 'MAX'],
+                          ['vk', 'VK'],
                           ['web_chat', 'Чат кабинета PWA'],
                         ] as const
                       ).map(([ch, label]) => (
@@ -762,7 +832,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                       ))}
                     </div>
                     <span className="text-[11px] st-muted">
-                      Входящие из Telegram/WhatsApp Webhook и PWA-чата приходят сюда в реальном времени
+                      Входящие из Telegram/WhatsApp/MAX/VK Webhook и PWA-чата приходят сюда в реальном времени
                     </span>
                   </div>
 
@@ -947,7 +1017,13 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                         <span className="font-medium">{cl.name}</span>
                       </span>
                       <span className="st-muted font-mono truncate max-w-[140px]">
-                        {channel === 'email' ? cl.email : cl.telegram || cl.phone}
+                        {channel === 'email'
+                          ? cl.email
+                          : channel === 'max'
+                          ? cl.max || cl.phone
+                          : channel === 'vk'
+                          ? cl.vk || cl.phone
+                          : cl.telegram || cl.phone}
                       </span>
                     </label>
                   ))}
@@ -958,11 +1034,13 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
             <div className="lg:col-span-7 rounded-xl st-surface border st-border p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="font-display text-base font-bold">Конструктор сообщения с автоподстановкой</h3>
-                <div className="flex items-center gap-1 p-1 st-surface-muted rounded-lg">
+                <div className="flex flex-wrap items-center gap-1 p-1 st-surface-muted rounded-lg">
                   {(
                     [
                       ['telegram', 'Telegram', MessageCircle],
                       ['whatsapp', 'WhatsApp', MessageCircle],
+                      ['max', 'MAX', MessageCircle],
+                      ['vk', 'VK', MessageCircle],
                       ['email', 'Email', Mail],
                       ['push', 'Push PWA', BellRing],
                     ] as const
@@ -1488,6 +1566,340 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* MAX Messenger Bot */}
+            <div className="rounded-xl st-surface border st-border p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 st-accent-text" />
+                    <h3 className="font-display text-base font-bold">Подключение мессенджера MAX</h3>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg.max?.enabled)}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          max: {
+                            botUsername: prev.max?.botUsername || '',
+                            botToken: prev.max?.botToken || '',
+                            webhookSecret: prev.max?.webhookSecret || '',
+                            ...prev.max,
+                            enabled: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    <span>Включить MAX</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs st-muted mb-1">Bot Token (Master Bot MAX)</label>
+                    <input
+                      type="password"
+                      value={cfg.max?.botToken || ''}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          max: {
+                            enabled: prev.max?.enabled || false,
+                            botUsername: prev.max?.botUsername || '',
+                            webhookSecret: prev.max?.webhookSecret || '',
+                            ...prev.max,
+                            botToken: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Токен бота MAX"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs st-muted mb-1">Имя бота (@username)</label>
+                    <input
+                      type="text"
+                      value={cfg.max?.botUsername || ''}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          max: {
+                            enabled: prev.max?.enabled || false,
+                            botToken: prev.max?.botToken || '',
+                            webhookSecret: prev.max?.webhookSecret || '',
+                            ...prev.max,
+                            botUsername: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="@etalon_max_bot"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs st-muted mb-1">Секретный ключ Webhook (опционально, X-Max-Bot-Api-Secret)</label>
+                  <input
+                    type="password"
+                    value={cfg.max?.webhookSecret || ''}
+                    onChange={(e) =>
+                      setCfg((prev) => ({
+                        ...prev,
+                        max: {
+                          enabled: prev.max?.enabled || false,
+                          botUsername: prev.max?.botUsername || '',
+                          botToken: prev.max?.botToken || '',
+                          ...prev.max,
+                          webhookSecret: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="Секрет для проверки подписи Webhook"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs st-muted mb-1">
+                    Webhook URL для входящих сообщений MAX (попадают в «Диалоги»)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={maxWebhookUrl}
+                      className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface-muted"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyText('max_hook', maxWebhookUrl)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border st-border text-xs cursor-pointer"
+                    >
+                      {copiedKey === 'max_hook' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>Копия</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg st-surface-muted border st-border text-[11px] space-y-1">
+                  <div className="font-semibold">Как подключить MAX:</div>
+                  <div>1. Создайте чат-бота в @MasterBot мессенджера MAX и скопируйте токен (`platform-api.max.ru`).</div>
+                  <div>2. Сохраните и нажмите «Проверить токен», затем укажите Webhook URL в настройках подписки MAX.</div>
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={cfgSaving}
+                    onClick={testMaxBot}
+                    className="px-3.5 py-2 rounded-lg border st-border text-xs font-medium cursor-pointer"
+                  >
+                    Проверить токен (MAX /me)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cfgSaving}
+                    onClick={() => saveMessagingConfig({ max: cfg.max })}
+                    className="px-4 py-2 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer"
+                  >
+                    Сохранить MAX
+                  </button>
+                </div>
+                {cfg.max?.lastVerifiedAt && (
+                  <div className="text-[11px] font-mono st-secondary-text">
+                    Бот MAX проверен: {cfg.max.lastVerifiedAt}
+                  </div>
+                )}
+              </div>
+
+              {/* VK Community / Callback API Setup */}
+              <div className="rounded-xl st-surface border st-border p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 st-accent-text" />
+                    <h3 className="font-display text-base font-bold">Подключение ВКонтакте (VK Сообщество)</h3>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg.vk?.enabled)}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          vk: {
+                            groupId: prev.vk?.groupId || '',
+                            groupName: prev.vk?.groupName || '',
+                            accessToken: prev.vk?.accessToken || '',
+                            confirmationCode: prev.vk?.confirmationCode || '',
+                            secret: prev.vk?.secret || '',
+                            ...prev.vk,
+                            enabled: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    <span>Включить VK</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs st-muted mb-1">Ключ доступа сообщества (Access Token)</label>
+                    <input
+                      type="password"
+                      value={cfg.vk?.accessToken || ''}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          vk: {
+                            enabled: prev.vk?.enabled || false,
+                            groupId: prev.vk?.groupId || '',
+                            groupName: prev.vk?.groupName || '',
+                            confirmationCode: prev.vk?.confirmationCode || '',
+                            secret: prev.vk?.secret || '',
+                            ...prev.vk,
+                            accessToken: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="vk1.a...."
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs st-muted mb-1">ID сообщества VK</label>
+                    <input
+                      type="text"
+                      value={cfg.vk?.groupId || ''}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          vk: {
+                            enabled: prev.vk?.enabled || false,
+                            groupName: prev.vk?.groupName || '',
+                            accessToken: prev.vk?.accessToken || '',
+                            confirmationCode: prev.vk?.confirmationCode || '',
+                            secret: prev.vk?.secret || '',
+                            ...prev.vk,
+                            groupId: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="123456789"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs st-muted mb-1">Код подтверждения Callback API</label>
+                    <input
+                      type="text"
+                      value={cfg.vk?.confirmationCode || ''}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          vk: {
+                            enabled: prev.vk?.enabled || false,
+                            groupId: prev.vk?.groupId || '',
+                            groupName: prev.vk?.groupName || '',
+                            accessToken: prev.vk?.accessToken || '',
+                            secret: prev.vk?.secret || '',
+                            ...prev.vk,
+                            confirmationCode: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Строка из VK Callback API"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs st-muted mb-1">Секретный ключ Callback (опционально)</label>
+                    <input
+                      type="password"
+                      value={cfg.vk?.secret || ''}
+                      onChange={(e) =>
+                        setCfg((prev) => ({
+                          ...prev,
+                          vk: {
+                            enabled: prev.vk?.enabled || false,
+                            groupId: prev.vk?.groupId || '',
+                            groupName: prev.vk?.groupName || '',
+                            accessToken: prev.vk?.accessToken || '',
+                            confirmationCode: prev.vk?.confirmationCode || '',
+                            ...prev.vk,
+                            secret: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Секрет Callback API"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
+                    />
+                  </div>
+                </div>
+
+                {cfg.vk?.groupName && (
+                  <div className="text-xs st-muted">
+                    Сообщество: <span className="font-semibold">{cfg.vk.groupName}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs st-muted mb-1">
+                    Callback API URL для входящих сообщений ВКонтакте
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={vkWebhookUrl}
+                      className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface-muted"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyText('vk_hook', vkWebhookUrl)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border st-border text-xs cursor-pointer"
+                    >
+                      {copiedKey === 'vk_hook' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>Копия</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg st-surface-muted border st-border text-[11px] space-y-1">
+                  <div className="font-semibold">Как подключить ВКонтакте:</div>
+                  <div>1. В настройках сообщества VK → «Работа с API» создайте ключ с правом доступа к сообщениям.</div>
+                  <div>2. В «Callback API» сохраните код подтверждения выше, затем подтвердите URL и включите событие `message_new`.</div>
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={cfgSaving}
+                    onClick={testVkBot}
+                    className="px-3.5 py-2 rounded-lg border st-border text-xs font-medium cursor-pointer"
+                  >
+                    Проверить токен (groups.getById)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cfgSaving}
+                    onClick={() => saveMessagingConfig({ vk: cfg.vk })}
+                    className="px-4 py-2 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer"
+                  >
+                    Сохранить VK
+                  </button>
+                </div>
+                {cfg.vk?.lastVerifiedAt && (
+                  <div className="text-[11px] font-mono st-secondary-text">
+                    VK проверен: {cfg.vk.lastVerifiedAt}
+                  </div>
+                )}
+              </div>
           </div>
         </div>
       )}

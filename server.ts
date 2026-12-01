@@ -248,10 +248,10 @@ function redactClientForTrainer(client: ClientProfile): ClientProfile {
   return {
     ...client,
     userId: undefined,
-    phone: 'Скрыто (защита базы)',
-    email: 'Скрыто',
-    telegram: 'Скрыто',
     telegramChatId: undefined,
+    maxUserId: undefined,
+    maxChatId: undefined,
+    vkUserId: undefined,
   };
 }
 
@@ -313,6 +313,20 @@ function canUserViewExercise(ex: Exercise, user: UserAccount): boolean {
 
 function sanitizeMessagingSettings(settings?: MessagingSettings): MessagingSettings | undefined {
   if (!settings) return undefined;
+  const maxCfg = settings.max || {
+    enabled: false,
+    botUsername: '',
+    botToken: '',
+    webhookSecret: '',
+  };
+  const vkCfg = settings.vk || {
+    enabled: false,
+    groupId: '',
+    groupName: '',
+    accessToken: '',
+    confirmationCode: '',
+    secret: '',
+  };
   return {
     email: {
       ...settings.email,
@@ -329,12 +343,22 @@ function sanitizeMessagingSettings(settings?: MessagingSettings): MessagingSetti
       accessToken: settings.whatsapp.accessToken ? '••••••••' : '',
       hasAccessToken: Boolean(settings.whatsapp.accessToken),
     },
+    max: {
+      ...maxCfg,
+      botToken: maxCfg.botToken ? '••••••••' : '',
+      hasBotToken: Boolean(maxCfg.botToken),
+    },
+    vk: {
+      ...vkCfg,
+      accessToken: vkCfg.accessToken ? '••••••••' : '',
+      hasAccessToken: Boolean(vkCfg.accessToken),
+    },
   };
 }
 
 async function deliverExternalNotification(params: {
   settings?: MessagingSettings;
-  channel: 'email' | 'telegram' | 'whatsapp' | 'push' | 'web_chat';
+  channel: 'email' | 'telegram' | 'whatsapp' | 'max' | 'vk' | 'push' | 'web_chat';
   client?: ClientProfile;
   subject: string;
   text: string;
@@ -465,6 +489,101 @@ async function deliverExternalNotification(params: {
       return {
         deliveryStatus: 'failed',
         deliveryNote: `Ошибка WhatsApp шлюза: ${err instanceof Error ? err.message : 'unknown'}`,
+      };
+    }
+  }
+
+  if (channel === 'max') {
+    const maxCfg = settings?.max;
+    if (!maxCfg?.enabled || !maxCfg.botToken) {
+      return {
+        deliveryStatus: 'queued',
+        deliveryNote: 'Сохранено в диалоге (подключите Bot Token MAX в настройках)',
+      };
+    }
+    const targetChatId = client?.maxChatId;
+    const targetUserId = client?.maxUserId || (client?.max && /^\d+$/.test(client.max.replace(/^max:/, '')) ? client.max.replace(/^max:/, '') : undefined);
+    if (!targetChatId && !targetUserId) {
+      return {
+        deliveryStatus: 'sent',
+        deliveryNote: 'Бот MAX активен; ожидает первого сообщения от клиента для привязки ID',
+      };
+    }
+    try {
+      const qs = targetChatId
+        ? `chat_id=${encodeURIComponent(targetChatId)}`
+        : `user_id=${encodeURIComponent(targetUserId!)}`;
+      const resp = await fetch(`https://platform-api.max.ru/messages?${qs}`, {
+        method: 'POST',
+        headers: {
+          Authorization: maxCfg.botToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ text }),
+      });
+      if (!resp.ok) {
+        const errBody = await resp.text();
+        return { deliveryStatus: 'failed', deliveryNote: `MAX API: ${errBody.slice(0, 120)}` };
+      }
+      return {
+        deliveryStatus: 'delivered',
+        deliveryNote: `Доставлено через ${maxCfg.botUsername || 'MAX Bot'}`,
+      };
+    } catch (err) {
+      return {
+        deliveryStatus: 'failed',
+        deliveryNote: `Ошибка сети MAX: ${err instanceof Error ? err.message : 'unknown'}`,
+      };
+    }
+  }
+
+  if (channel === 'vk') {
+    const vkCfg = settings?.vk;
+    if (!vkCfg?.enabled || !vkCfg.accessToken) {
+      return {
+        deliveryStatus: 'queued',
+        deliveryNote: 'Сохранено в диалоге (подключите ключ доступа сообщества VK в настройках)',
+      };
+    }
+    const rawVkId =
+      client?.vkUserId ||
+      (client?.vk && /^(?:vk:|id)?(\d+)$/i.test(client.vk.trim())
+        ? client.vk.trim().replace(/^(?:vk:|id)/i, '')
+        : undefined);
+    if (!rawVkId) {
+      return {
+        deliveryStatus: 'sent',
+        deliveryNote: 'Сообщество VK активно; ожидает входящего сообщения от клиента для привязки vk_id',
+      };
+    }
+    try {
+      const form = new URLSearchParams({
+        access_token: vkCfg.accessToken,
+        v: '5.199',
+        peer_id: rawVkId,
+        random_id: String(Math.floor(Math.random() * 2_000_000_000)),
+        message: text,
+      });
+      const resp = await fetch('https://api.vk.com/method/messages.send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      const data = (await resp.json()) as { response?: unknown; error?: { error_msg?: string } };
+      if (!resp.ok || data.error) {
+        return {
+          deliveryStatus: 'failed',
+          deliveryNote: `VK API: ${(data.error?.error_msg || `HTTP ${resp.status}`).slice(0, 120)}`,
+        };
+      }
+      return {
+        deliveryStatus: 'delivered',
+        deliveryNote: `Доставлено через VK (${vkCfg.groupName || 'сообщество'})`,
+      };
+    } catch (err) {
+      return {
+        deliveryStatus: 'failed',
+        deliveryNote: `Ошибка сети VK: ${err instanceof Error ? err.message : 'unknown'}`,
       };
     }
   }
@@ -1029,7 +1148,9 @@ async function startServer() {
         notificationLogs: db.notificationLogs.filter((n) => n.clientId === clientId),
         birthdayAutomationEnabled: db.birthdayAutomationEnabled ?? true,
         messagingSettings: undefined,
-        messengerMessages: (db.messengerMessages || []).filter((m) => m.clientId === clientId),
+        messengerMessages: (db.messengerMessages || []).filter(
+          (m) => m.clientId === clientId || m.clientId === 'general_chat'
+        ),
         trainerPosts: (db.trainerPosts || []).filter((p) => p.status === 'published'),
         reviews: db.reviews || [],
         brandAbout: db.brandAbout || DEFAULT_BRAND_ABOUT,
@@ -1079,7 +1200,9 @@ async function startServer() {
         notificationLogs: [],
         birthdayAutomationEnabled: db.birthdayAutomationEnabled ?? true,
         messagingSettings: undefined,
-        messengerMessages: [],
+        messengerMessages: (db.messengerMessages || []).filter(
+          (m) => m.clientId === 'general_chat' || assignedClientIds.has(m.clientId)
+        ),
         trainerPosts: (db.trainerPosts || []).filter(
           (p) => p.trainerId === user.id || p.status === 'published'
         ),
@@ -2762,34 +2885,50 @@ async function startServer() {
   });
 
   // Clients, Anthropometry, Progress Notes
-  app.post('/api/clients', requireAuth(['owner', 'admin']), (req, res) => {
+  app.post('/api/clients', requireAuth(['owner', 'admin', 'trainer']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
     const db = getDb();
-    const body = req.body as Partial<ClientProfile>;
+    const body = (req.body || {}) as Partial<ClientProfile>;
+    const trimmedName = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!trimmedName) {
+      return res.status(400).json({ error: 'Введите ФИО клиента' });
+    }
     const birthDate =
       body.birthDate && /^\d{4}-\d{2}-\d{2}$/.test(body.birthDate)
         ? body.birthDate
         : `${Number(body.birthYear) || 1990}-05-14`;
     const birthYear = Number(birthDate.slice(0, 4)) || Number(body.birthYear) || 1990;
+    const studioId =
+      typeof body.studioId === 'string' && db.studios.some((s) => s.id === body.studioId)
+        ? body.studioId
+        : currentUser.studioId && db.studios.some((s) => s.id === currentUser.studioId)
+        ? currentUser.studioId
+        : db.studios[0].id;
     const assignedTrainer =
-      typeof body.assignedTrainerId === 'string' && body.assignedTrainerId.trim()
+      currentUser.role === 'trainer'
+        ? currentUser
+        : typeof body.assignedTrainerId === 'string' && body.assignedTrainerId.trim()
         ? db.users.find((u) => u.id === body.assignedTrainerId && u.role === 'trainer')
         : undefined;
     const client: ClientProfile = {
       id: uid('cl'),
-      name: body.name || 'Новый клиент',
+      name: trimmedName,
       gender: body.gender === 'female' ? 'female' : 'male',
       clientStatus: body.clientStatus === 'inactive' ? 'inactive' : 'active',
-      phone: body.phone || '',
-      email: body.email || '',
-      telegram: body.telegram || '',
-      studioId: body.studioId || db.studios[0].id,
+      phone: typeof body.phone === 'string' ? body.phone.trim() : '',
+      email: typeof body.email === 'string' ? body.email.trim().toLowerCase() : '',
+      telegram: typeof body.telegram === 'string' ? body.telegram.trim() : '',
+      studioId,
       ...(assignedTrainer
         ? { assignedTrainerId: assignedTrainer.id, assignedTrainerName: assignedTrainer.name }
         : {}),
       birthYear,
       birthDate,
-      goal: body.goal || 'Общее вытяжение и декомпрессия',
-      contraindications: body.contraindications || 'Нет данных',
+      goal: typeof body.goal === 'string' && body.goal.trim() ? body.goal.trim() : 'Общее вытяжение и декомпрессия',
+      contraindications:
+        typeof body.contraindications === 'string' && body.contraindications.trim()
+          ? body.contraindications.trim()
+          : 'Нет данных',
       anthropometry: [],
       notes: [],
       npsScore: 95,
@@ -2798,8 +2937,9 @@ async function startServer() {
     };
     db.clients.unshift(client);
     saveDb(db);
+    broadcast('client:created', client);
     runBirthdayPushDispatch({ clientIds: [client.id] });
-    res.json(client);
+    res.json(currentUser.role === 'trainer' ? redactClientForTrainer(client) : client);
   });
 
   app.patch('/api/clients/:id', requireAuth(['owner', 'admin', 'trainer', 'client']), (req, res) => {
@@ -4060,7 +4200,7 @@ async function startServer() {
     const db = getDb();
     const { clientIds, channel, subject, message, templateId } = req.body as {
       clientIds: string[];
-      channel: 'email' | 'telegram' | 'whatsapp' | 'push';
+      channel: 'email' | 'telegram' | 'whatsapp' | 'max' | 'vk' | 'push';
       subject: string;
       message: string;
       templateId?: string;
@@ -4091,6 +4231,10 @@ async function startServer() {
           ? cl.email
           : channel === 'telegram'
           ? cl.telegram || cl.phone
+          : channel === 'max'
+          ? cl.max || cl.maxUserId || cl.phone
+          : channel === 'vk'
+          ? cl.vk || cl.vkUserId || cl.phone
           : cl.phone;
 
       const delivery = await deliverExternalNotification({
@@ -4119,7 +4263,7 @@ async function startServer() {
       createdLogs.push(log);
       broadcast('notification:push', log);
 
-      if (channel === 'telegram' || channel === 'whatsapp') {
+      if (channel === 'telegram' || channel === 'whatsapp' || channel === 'max' || channel === 'vk') {
         const mmsg: MessengerMessage = {
           id: uid('mmsg'),
           clientId: cl.id,
@@ -4174,6 +4318,8 @@ async function startServer() {
       email: { enabled: false, host: '', port: 465, secure: true, user: '', password: '', fromName: 'ЭТАЛОН ПРАВИЛО', fromEmail: '' },
       telegram: { enabled: false, botUsername: '', botToken: '', webhookSecret: '', autoConfirmBooking: true },
       whatsapp: { enabled: false, provider: 'cloud_api' as const, phoneNumberId: '', accessToken: '', webhookUrl: '', businessPhone: '' },
+      max: { enabled: false, botUsername: '', botToken: '', webhookSecret: '' },
+      vk: { enabled: false, groupId: '', groupName: '', accessToken: '', confirmationCode: '', secret: '' },
     };
     const body = req.body as Partial<MessagingSettings>;
 
@@ -4203,6 +4349,26 @@ async function startServer() {
         ...current.whatsapp,
         ...body.whatsapp,
         accessToken: keepWa ? current.whatsapp.accessToken : incomingWa,
+      };
+    }
+    if (body.max) {
+      const prevMax = current.max || { enabled: false, botUsername: '', botToken: '', webhookSecret: '' };
+      const incomingMax = body.max.botToken;
+      const keepMax = incomingMax === '••••••••' || incomingMax === undefined;
+      current.max = {
+        ...prevMax,
+        ...body.max,
+        botToken: keepMax ? prevMax.botToken : incomingMax,
+      };
+    }
+    if (body.vk) {
+      const prevVk = current.vk || { enabled: false, groupId: '', groupName: '', accessToken: '', confirmationCode: '', secret: '' };
+      const incomingVk = body.vk.accessToken;
+      const keepVk = incomingVk === '••••••••' || incomingVk === undefined;
+      current.vk = {
+        ...prevVk,
+        ...body.vk,
+        accessToken: keepVk ? prevVk.accessToken : incomingVk,
       };
     }
 
@@ -4283,7 +4449,98 @@ async function startServer() {
     }
   });
 
-  // Admin <-> Client Messenger Correspondence (Real-time WebSocket)
+  app.post('/api/messaging/test-max', requireAuth(['owner', 'admin']), async (_req, res) => {
+    const db = getDb();
+    const maxCfg = db.messagingSettings?.max;
+    if (!maxCfg || !maxCfg.botToken) {
+      return res.status(400).json({ error: 'Введите Bot Token MAX и сохраните настройки.' });
+    }
+    try {
+      const resp = await fetch('https://platform-api.max.ru/me', {
+        method: 'GET',
+        headers: { Authorization: maxCfg.botToken },
+      });
+      const data = (await resp.json()) as {
+        user_id?: number;
+        username?: string;
+        first_name?: string;
+        name?: string;
+        message?: string;
+        code?: string;
+      };
+      if (!resp.ok || !data.user_id) {
+        maxCfg.lastError = data.message || data.code || `HTTP ${resp.status}`;
+        saveDb(db);
+        return res.status(400).json({ error: `MAX API отклонил токен: ${maxCfg.lastError}` });
+      }
+      maxCfg.botUsername = data.username ? `@${data.username.replace(/^@/, '')}` : maxCfg.botUsername;
+      maxCfg.lastVerifiedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      maxCfg.lastError = undefined;
+      saveDb(db);
+      res.json({
+        ok: true,
+        message: `Бот MAX ${maxCfg.botUsername || data.first_name || data.name || 'OK'} успешно подключён.`,
+        settings: sanitizeMessagingSettings(db.messagingSettings),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Сетевая ошибка';
+      maxCfg.lastError = msg;
+      saveDb(db);
+      res.status(400).json({ error: `Не удалось подключиться к MAX API: ${msg}` });
+    }
+  });
+
+  app.post('/api/messaging/test-vk', requireAuth(['owner', 'admin']), async (_req, res) => {
+    const db = getDb();
+    const vkCfg = db.messagingSettings?.vk;
+    if (!vkCfg || !vkCfg.accessToken) {
+      return res.status(400).json({ error: 'Введите ключ доступа сообщества VK и сохраните настройки.' });
+    }
+    try {
+      const cleanGroupId = (vkCfg.groupId || '').trim().replace(/^(?:club|public|-)/i, '');
+      const form = new URLSearchParams({
+        access_token: vkCfg.accessToken,
+        v: '5.199',
+        ...(cleanGroupId ? { group_id: cleanGroupId } : {}),
+      });
+      const resp = await fetch('https://api.vk.com/method/groups.getById', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      const data = (await resp.json()) as {
+        response?:
+          | { groups?: Array<{ id?: number; name?: string; screen_name?: string }> }
+          | Array<{ id?: number; name?: string; screen_name?: string }>;
+        error?: { error_msg?: string };
+      };
+      if (!resp.ok || data.error) {
+        vkCfg.lastError = data.error?.error_msg || `HTTP ${resp.status}`;
+        saveDb(db);
+        return res.status(400).json({ error: `VK API отклонил ключ: ${vkCfg.lastError}` });
+      }
+      const groupObj = Array.isArray(data.response)
+        ? data.response[0]
+        : data.response?.groups?.[0];
+      if (groupObj?.id) vkCfg.groupId = String(groupObj.id);
+      if (groupObj?.name) vkCfg.groupName = groupObj.name;
+      vkCfg.lastVerifiedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      vkCfg.lastError = undefined;
+      saveDb(db);
+      res.json({
+        ok: true,
+        message: `Сообщество VK «${vkCfg.groupName || vkCfg.groupId || 'OK'}» успешно подключено.`,
+        settings: sanitizeMessagingSettings(db.messagingSettings),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Сетевая ошибка';
+      vkCfg.lastError = msg;
+      saveDb(db);
+      res.status(400).json({ error: `Не удалось подключиться к VK API: ${msg}` });
+    }
+  });
+
+  // Admin / Trainer <-> Client Messenger Correspondence (Real-time WebSocket)
   app.post('/api/messenger/messages', requireAuth(), async (req, res) => {
     const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
     const db = getDb();
@@ -4295,6 +4552,45 @@ async function startServer() {
     };
     if (!text || !text.trim()) {
       return res.status(400).json({ error: 'Введите текст сообщения' });
+    }
+
+    const isGeneralChat = clientId === 'general_chat';
+    if (isGeneralChat) {
+      const isClientSender = currentUser.role === 'client';
+      const clientProfile = isClientSender
+        ? db.clients.find((c) => c.userId === currentUser.id) || db.clients[0]
+        : undefined;
+      const direction: 'inbound' | 'outbound' = isClientSender ? 'inbound' : 'outbound';
+      if (direction === 'outbound') {
+        db.messengerMessages.forEach((m) => {
+          if (m.clientId === 'general_chat' && m.direction === 'inbound') {
+            m.readByAdmin = true;
+          }
+        });
+      }
+      const msg: MessengerMessage = {
+        id: uid('mmsg'),
+        clientId: 'general_chat',
+        clientName: 'Общий чат клиентов',
+        channel: 'web_chat',
+        direction,
+        senderName: isClientSender ? clientProfile?.name || currentUser.name : currentUser.name,
+        contactHandle: 'Общий чат PWA',
+        text: text.trim(),
+        sentAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        readByAdmin: direction === 'outbound',
+        deliveryStatus: 'delivered',
+        deliveryNote:
+          direction === 'inbound'
+            ? 'Сообщение клиента в общий чат'
+            : currentUser.role === 'trainer'
+            ? 'Отправлено тренером в общий чат'
+            : 'Отправлено в общий чат',
+      };
+      db.messengerMessages.push(msg);
+      saveDb(db);
+      broadcast('messenger:message', msg);
+      return res.json(msg);
     }
 
     let client: ClientProfile | undefined;
@@ -4309,16 +4605,33 @@ async function startServer() {
       return res.status(404).json({ error: 'Клиент не найден' });
     }
 
-    const chosenChannel: MessengerChannel = channel || 'telegram';
+    if (currentUser.role === 'trainer') {
+      const allowed = getTrainerAssignedClientIds(db, currentUser.id, currentUser.name);
+      if (!allowed.has(client.id)) {
+        return res.status(403).json({ error: 'Нет доступа к чату этого клиента' });
+      }
+    }
+
+    const chosenChannel: MessengerChannel =
+      channel || (currentUser.role === 'trainer' ? 'web_chat' : 'telegram');
     const contactHandle =
       chosenChannel === 'telegram'
         ? client.telegram || client.phone
         : chosenChannel === 'whatsapp'
         ? client.phone
+        : chosenChannel === 'max'
+        ? client.max || client.maxUserId || client.phone
+        : chosenChannel === 'vk'
+        ? client.vk || client.vkUserId || client.phone
         : 'Кабинет PWA';
 
     let deliveryStatus: MessengerMessage['deliveryStatus'] = 'delivered';
-    let deliveryNote = direction === 'inbound' ? 'Отправлено из кабинета клиента' : 'Отправлено администратором';
+    let deliveryNote =
+      direction === 'inbound'
+        ? 'Отправлено из кабинета клиента'
+        : currentUser.role === 'trainer'
+        ? 'Отправлено тренером'
+        : 'Отправлено администратором';
 
     if (direction === 'outbound') {
       const delivery = await deliverExternalNotification({
@@ -4360,11 +4673,23 @@ async function startServer() {
   });
 
   app.post('/api/messenger/mark-read', requireAuth(['owner', 'admin', 'trainer']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
     const db = getDb();
     const { clientId, channel } = (req.body || {}) as { clientId?: string; channel?: MessengerChannel };
     if (!db.messengerMessages) db.messengerMessages = [];
+    const allowedIds =
+      currentUser.role === 'trainer'
+        ? getTrainerAssignedClientIds(db, currentUser.id, currentUser.name)
+        : null;
     let updated = 0;
     db.messengerMessages.forEach((m) => {
+      if (
+        allowedIds &&
+        m.clientId !== 'general_chat' &&
+        !allowedIds.has(m.clientId)
+      ) {
+        return;
+      }
       if ((!clientId || m.clientId === clientId) && (!channel || m.channel === channel) && !m.readByAdmin) {
         m.readByAdmin = true;
         updated += 1;
@@ -4496,6 +4821,231 @@ async function startServer() {
     saveDb(db);
     broadcast('messenger:message', inbound);
     res.json({ ok: true });
+  });
+
+  app.post('/api/webhooks/max', (req, res) => {
+    const db = getDb();
+    if (!db.messengerMessages) db.messengerMessages = [];
+    const expectedSecret = db.messagingSettings?.max?.webhookSecret?.trim();
+    if (expectedSecret) {
+      const headerSecret = req.header('x-max-bot-api-secret') || '';
+      if (headerSecret !== expectedSecret) {
+        return res.status(403).json({ error: 'Invalid MAX webhook secret' });
+      }
+    }
+
+    const payload = (req.body || {}) as {
+      update_type?: string;
+      message?: {
+        sender?: { user_id?: number | string; name?: string; first_name?: string; last_name?: string; username?: string };
+        recipient?: { chat_id?: number | string };
+        body?: { text?: string };
+      };
+      userId?: number | string;
+      chatId?: number | string;
+      senderName?: string;
+      username?: string;
+      text?: string;
+    };
+
+    if (payload.update_type && payload.update_type !== 'message_created') {
+      return res.json({ ok: true });
+    }
+
+    const text = payload.message?.body?.text || payload.text;
+    if (!text) return res.json({ ok: true });
+
+    const sender = payload.message?.sender;
+    const rawUserId = sender?.user_id ?? payload.userId;
+    const rawChatId = payload.message?.recipient?.chat_id ?? payload.chatId;
+    const maxUserId = rawUserId !== undefined ? String(rawUserId) : undefined;
+    const maxChatId = rawChatId !== undefined ? String(rawChatId) : undefined;
+    const username = sender?.username || payload.username || '';
+    const maxHandle = username ? `@${username.replace(/^@/, '')}` : maxUserId ? `max:${maxUserId}` : '';
+
+    let client = db.clients.find(
+      (c) =>
+        (maxChatId && c.maxChatId === maxChatId) ||
+        (maxUserId && c.maxUserId === maxUserId) ||
+        (maxHandle && c.max?.toLowerCase() === maxHandle.toLowerCase())
+    );
+    if (!client) {
+      const fullName =
+        sender?.name ||
+        [sender?.first_name, sender?.last_name].filter(Boolean).join(' ') ||
+        payload.senderName ||
+        maxHandle ||
+        'MAX Клиент';
+      client = {
+        id: uid('cl'),
+        name: fullName,
+        gender: 'male',
+        phone: '',
+        email: '',
+        telegram: '',
+        max: maxHandle,
+        maxUserId,
+        maxChatId,
+        studioId: db.studios[0]?.id || 'st-tverskaya',
+        birthYear: 1990,
+        birthDate: '1990-05-14',
+        goal: 'Обращение через MAX',
+        contraindications: 'Уточнить перед первой сессией',
+        anthropometry: [],
+        notes: [],
+        npsScore: 95,
+        totalSessions: 0,
+        lastVisitDate: new Date().toISOString().slice(0, 10),
+      };
+      db.clients.unshift(client);
+    } else {
+      if (maxChatId && !client.maxChatId) client.maxChatId = maxChatId;
+      if (maxUserId && !client.maxUserId) client.maxUserId = maxUserId;
+      if (maxHandle && !client.max) client.max = maxHandle;
+    }
+
+    const inbound: MessengerMessage = {
+      id: uid('mmsg'),
+      clientId: client.id,
+      clientName: client.name,
+      channel: 'max',
+      direction: 'inbound',
+      senderName: client.name,
+      contactHandle: client.max || maxHandle || `max:${maxUserId || maxChatId || ''}`,
+      text,
+      sentAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      readByAdmin: false,
+      deliveryStatus: 'delivered',
+      deliveryNote: 'Входящее из MAX Webhook',
+    };
+    db.messengerMessages.push(inbound);
+    saveDb(db);
+    broadcast('messenger:message', inbound);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/webhooks/vk', async (req, res) => {
+    const db = getDb();
+    if (!db.messengerMessages) db.messengerMessages = [];
+    const vkCfg = db.messagingSettings?.vk;
+    const body = (req.body || {}) as {
+      type?: string;
+      group_id?: number | string;
+      secret?: string;
+      object?: {
+        message?: { from_id?: number | string; peer_id?: number | string; text?: string; out?: number };
+        from_id?: number | string;
+        peer_id?: number | string;
+        text?: string;
+        out?: number;
+      };
+      fromId?: number | string;
+      senderName?: string;
+      text?: string;
+    };
+
+    const expectedSecret = vkCfg?.secret?.trim();
+    if (expectedSecret && body.secret !== expectedSecret) {
+      return res.status(403).type('text/plain').send('forbidden');
+    }
+
+    if (body.type === 'confirmation') {
+      return res.status(200).type('text/plain').send(vkCfg?.confirmationCode || '');
+    }
+
+    const msgObj = body.object?.message || body.object;
+    const isVkMessageEvent = !body.type || body.type === 'message_new';
+    if (!isVkMessageEvent) {
+      return res.status(200).type('text/plain').send('ok');
+    }
+    if (msgObj?.out === 1) {
+      return res.status(200).type('text/plain').send('ok');
+    }
+
+    const text = msgObj?.text || body.text;
+    if (!text) {
+      return res.status(200).type('text/plain').send('ok');
+    }
+
+    const rawFromId = msgObj?.from_id ?? msgObj?.peer_id ?? body.fromId;
+    const vkUserId = rawFromId !== undefined ? String(rawFromId) : undefined;
+    const vkHandle = vkUserId ? `id${vkUserId}` : '';
+
+    let client = db.clients.find(
+      (c) =>
+        (vkUserId && c.vkUserId === vkUserId) ||
+        (vkHandle && c.vk?.toLowerCase() === vkHandle.toLowerCase())
+    );
+
+    if (!client) {
+      let resolvedName = body.senderName || '';
+      if (!resolvedName && vkUserId && vkCfg?.accessToken) {
+        try {
+          const uForm = new URLSearchParams({
+            access_token: vkCfg.accessToken,
+            v: '5.199',
+            user_ids: vkUserId,
+          });
+          const uResp = await fetch('https://api.vk.com/method/users.get', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: uForm.toString(),
+          });
+          const uData = (await uResp.json()) as {
+            response?: Array<{ first_name?: string; last_name?: string }>;
+          };
+          const u = uData.response?.[0];
+          if (u) {
+            resolvedName = [u.first_name, u.last_name].filter(Boolean).join(' ');
+          }
+        } catch {
+          // fallback name below
+        }
+      }
+      client = {
+        id: uid('cl'),
+        name: resolvedName || (vkHandle ? `VK ${vkHandle}` : 'VK Клиент'),
+        gender: 'male',
+        phone: '',
+        email: '',
+        telegram: '',
+        vk: vkHandle,
+        vkUserId,
+        studioId: db.studios[0]?.id || 'st-tverskaya',
+        birthYear: 1990,
+        birthDate: '1990-05-14',
+        goal: 'Обращение через VK',
+        contraindications: 'Уточнить перед первой сессией',
+        anthropometry: [],
+        notes: [],
+        npsScore: 95,
+        totalSessions: 0,
+        lastVisitDate: new Date().toISOString().slice(0, 10),
+      };
+      db.clients.unshift(client);
+    } else {
+      if (vkUserId && !client.vkUserId) client.vkUserId = vkUserId;
+      if (vkHandle && !client.vk) client.vk = vkHandle;
+    }
+
+    const inbound: MessengerMessage = {
+      id: uid('mmsg'),
+      clientId: client.id,
+      clientName: client.name,
+      channel: 'vk',
+      direction: 'inbound',
+      senderName: client.name,
+      contactHandle: client.vk || vkHandle || 'VK',
+      text,
+      sentAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      readByAdmin: false,
+      deliveryStatus: 'delivered',
+      deliveryNote: 'Входящее из VK Callback API',
+    };
+    db.messengerMessages.push(inbound);
+    saveDb(db);
+    broadcast('messenger:message', inbound);
+    res.status(200).type('text/plain').send('ok');
   });
 
   // Public Brand & Start Screen Config (no login required)

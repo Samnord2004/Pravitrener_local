@@ -130,3 +130,55 @@ export function applyBackgroundSettingsToDom(imageUrl: string, opacity: number):
   }
   return { stored };
 }
+
+export const TAB_FONT_SCALES_STORAGE_KEY = 'atlant_tab_font_scales_v1';
+export const DEFAULT_FONT_SCALE = 1;
+export const MIN_FONT_SCALE = 0.85;
+export const MAX_FONT_SCALE = 1.5;
+export const FONT_SCALE_STEP = 0.05;
+
+export function clampFontScale(value: unknown, fallback = DEFAULT_FONT_SCALE): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Number(Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, num)).toFixed(2));
+}
+
+function tabFontScalesKey(userId?: string): string {
+  return `${TAB_FONT_SCALES_STORAGE_KEY}:${userId || 'default'}`;
+}
+
+export function getInitialTabFontScales(userId?: string): Record<string, number> {
+  const result: Record<string, number> = {};
+  try {
+    const raw = localStorage.getItem(tabFontScalesKey(userId));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([tab, val]) => {
+          result[tab] = clampFontScale(val);
+        });
+      }
+    }
+    if (result.session === undefined && userId) {
+      const rawSession = localStorage.getItem(`etalon_live_session_layout_v1:${userId}`);
+      if (rawSession) {
+        const parsedSession = JSON.parse(rawSession) as { fontScale?: unknown };
+        if (parsedSession && parsedSession.fontScale !== undefined) {
+          result.session = clampFontScale(parsedSession.fontScale);
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return result;
+}
+
+export function saveTabFontScales(scales: Record<string, number>, userId?: string): void {
+  try {
+    localStorage.setItem(tabFontScalesKey(userId), JSON.stringify(scales));
+  } catch {
+    // ignore storage errors
+  }
+}
+

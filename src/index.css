@@ -453,6 +453,126 @@
   }
 }
 
+/* Per-tab proportional font scaling across all non-session tabs */
+.tab-scale-area .text-\[9px\] {
+  font-size: calc(9px * var(--tab-font-scale, 1));
+  line-height: calc(12px * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-\[10px\] {
+  font-size: calc(10px * var(--tab-font-scale, 1));
+  line-height: calc(14px * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-\[11px\] {
+  font-size: calc(11px * var(--tab-font-scale, 1));
+  line-height: calc(15px * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-xs {
+  font-size: calc(0.75rem * var(--tab-font-scale, 1));
+  line-height: calc(1rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-sm {
+  font-size: calc(0.875rem * var(--tab-font-scale, 1));
+  line-height: calc(1.25rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-base {
+  font-size: calc(1rem * var(--tab-font-scale, 1));
+  line-height: calc(1.45rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-lg {
+  font-size: calc(1.125rem * var(--tab-font-scale, 1));
+  line-height: calc(1.6rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-xl {
+  font-size: calc(1.25rem * var(--tab-font-scale, 1));
+  line-height: calc(1.75rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-2xl {
+  font-size: calc(1.5rem * var(--tab-font-scale, 1));
+  line-height: calc(1.95rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-3xl {
+  font-size: calc(1.875rem * var(--tab-font-scale, 1));
+  line-height: calc(2.25rem * var(--tab-font-scale, 1));
+}
+.tab-scale-area .text-4xl {
+  font-size: calc(2.25rem * var(--tab-font-scale, 1));
+  line-height: calc(2.5rem * var(--tab-font-scale, 1));
+}
+@media (min-width: 640px) {
+  .tab-scale-area .sm\:text-xs {
+    font-size: calc(0.75rem * var(--tab-font-scale, 1));
+    line-height: calc(1rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .sm\:text-sm {
+    font-size: calc(0.875rem * var(--tab-font-scale, 1));
+    line-height: calc(1.25rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .sm\:text-base {
+    font-size: calc(1rem * var(--tab-font-scale, 1));
+    line-height: calc(1.45rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .sm\:text-lg {
+    font-size: calc(1.125rem * var(--tab-font-scale, 1));
+    line-height: calc(1.6rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .sm\:text-xl {
+    font-size: calc(1.25rem * var(--tab-font-scale, 1));
+    line-height: calc(1.75rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .sm\:text-2xl {
+    font-size: calc(1.5rem * var(--tab-font-scale, 1));
+    line-height: calc(1.95rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .sm\:text-3xl {
+    font-size: calc(1.875rem * var(--tab-font-scale, 1));
+    line-height: calc(2.25rem * var(--tab-font-scale, 1));
+  }
+}
+@media (min-width: 768px) {
+  .tab-scale-area .md\:text-sm {
+    font-size: calc(0.875rem * var(--tab-font-scale, 1));
+    line-height: calc(1.25rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .md\:text-base {
+    font-size: calc(1rem * var(--tab-font-scale, 1));
+    line-height: calc(1.45rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .md\:text-lg {
+    font-size: calc(1.125rem * var(--tab-font-scale, 1));
+    line-height: calc(1.6rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .md\:text-xl {
+    font-size: calc(1.25rem * var(--tab-font-scale, 1));
+    line-height: calc(1.75rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .md\:text-2xl {
+    font-size: calc(1.5rem * var(--tab-font-scale, 1));
+    line-height: calc(1.95rem * var(--tab-font-scale, 1));
+  }
+}
+@media (min-width: 1024px) {
+  .tab-scale-area .lg\:text-sm {
+    font-size: calc(0.875rem * var(--tab-font-scale, 1));
+    line-height: calc(1.25rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .lg\:text-base {
+    font-size: calc(1rem * var(--tab-font-scale, 1));
+    line-height: calc(1.45rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .lg\:text-lg {
+    font-size: calc(1.125rem * var(--tab-font-scale, 1));
+    line-height: calc(1.6rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .lg\:text-xl {
+    font-size: calc(1.25rem * var(--tab-font-scale, 1));
+    line-height: calc(1.75rem * var(--tab-font-scale, 1));
+  }
+  .tab-scale-area .lg\:text-2xl {
+    font-size: calc(1.5rem * var(--tab-font-scale, 1));
+    line-height: calc(1.95rem * var(--tab-font-scale, 1));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     animation-duration: 0.01ms !important;

@@ -512,6 +512,11 @@ export interface ClientProfile {
   email: string;
   telegram: string;
   telegramChatId?: string;
+  max?: string;
+  maxUserId?: string;
+  maxChatId?: string;
+  vk?: string;
+  vkUserId?: string;
   studioId: string;
   assignedTrainerId?: string;
   assignedTrainerName?: string;
@@ -756,7 +761,7 @@ export interface TrainingSessionRecord {
   amountPaidRub: number;
 }
 
-export type NotificationChannel = 'email' | 'telegram' | 'whatsapp' | 'push';
+export type NotificationChannel = 'email' | 'telegram' | 'whatsapp' | 'max' | 'vk' | 'push';
 
 export interface NotificationTemplate {
   id: string;
@@ -820,13 +825,37 @@ export interface WhatsAppIntegrationConfig {
   lastError?: string;
 }
 
+export interface MaxIntegrationConfig {
+  enabled: boolean;
+  botUsername: string;
+  botToken?: string;
+  hasBotToken?: boolean;
+  webhookSecret?: string;
+  lastVerifiedAt?: string;
+  lastError?: string;
+}
+
+export interface VkIntegrationConfig {
+  enabled: boolean;
+  groupId: string;
+  groupName: string;
+  accessToken?: string;
+  hasAccessToken?: boolean;
+  confirmationCode: string;
+  secret?: string;
+  lastVerifiedAt?: string;
+  lastError?: string;
+}
+
 export interface MessagingSettings {
   email: EmailSmtpConfig;
   telegram: TelegramIntegrationConfig;
   whatsapp: WhatsAppIntegrationConfig;
+  max?: MaxIntegrationConfig;
+  vk?: VkIntegrationConfig;
 }
 
-export type MessengerChannel = 'telegram' | 'whatsapp' | 'web_chat';
+export type MessengerChannel = 'telegram' | 'whatsapp' | 'max' | 'vk' | 'web_chat';
 
 export interface MessengerMessage {
   id: string;

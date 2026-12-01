@@ -310,11 +310,12 @@ foreach ($candType in $candidates) {
 if (($null -eq $dev -or $null -eq $svcResult) -and -not $advWatcherStarted) { throw "BLE device not reachable via Windows Bluetooth" }
 
 $gattSession = $null
-$subscribed = @()
-$writeChar = $null
-$pairingTried = $false
+$script:subscribed = @()
+$script:writeChar = $null
+$script:pairingTried = $false
 
 if ($null -ne $dev -and $null -ne $svcResult) {
+  if ($eqType -eq 'bp_b05') { Start-Sleep -Milliseconds 200 }
   try {
     $gattSession = Await-AsyncOp ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession]::FromDeviceIdAsync($dev.BluetoothDeviceId)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattSession])
     if ($null -ne $gattSession) { $gattSession.MaintainConnection = $true }
@@ -347,8 +348,8 @@ if ($null -ne $dev -and $null -ne $svcResult) {
       if ($null -eq $chRes -or $null -eq $chRes.Characteristics) { continue }
       foreach ($ch in $chRes.Characteristics) {
         $props = [int]$ch.CharacteristicProperties
-        if ($null -eq $writeChar -and (($props -band 4) -ne 0 -or ($props -band 8) -ne 0)) {
-          $writeChar = $ch
+        if ($null -eq $script:writeChar -and (($props -band 4) -ne 0 -or ($props -band 8) -ne 0)) {
+          $script:writeChar = $ch
         }
         if (($props -band 16) -ne 0 -or ($props -band 32) -ne 0) {
           $cccd = if (($props -band 32) -ne 0 -and ($props -band 16) -eq 0) {
@@ -381,7 +382,7 @@ if ($null -ne $dev -and $null -ne $svcResult) {
               $st = Await-AsyncOp ($ch.WriteClientCharacteristicConfigurationDescriptorAsync($cccd)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus])
             }
             if ($st -eq [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus]::Success) {
-              $subscribed += $ch.Uuid.ToString()
+              $script:subscribed += $ch.Uuid.ToString()
             } elseif ($null -ne $evtJob) {
               Unregister-Event -SubscriptionId $evtJob.Id -ErrorAction SilentlyContinue
             }
@@ -394,38 +395,49 @@ if ($null -ne $dev -and $null -ne $svcResult) {
   }
 
   & $subscribeServiceList $telemetryServices
-  if ($subscribed.Count -eq 0 -and $fallbackServices.Count -gt 0) {
+  if ($script:subscribed.Count -eq 0 -and $fallbackServices.Count -gt 0) {
     & $subscribeServiceList $fallbackServices
   }
 }
 
-if ($subscribed.Count -eq 0 -and -not $advWatcherStarted) {
+if ($script:subscribed.Count -eq 0 -and -not $advWatcherStarted) {
   if ($null -ne $gattSession) { $gattSession.Dispose() }
   if ($null -ne $dev) { $dev.Dispose() }
   throw "No GATT notify/indicate characteristics subscribed"
 }
 
 $script:isDisconnected = $false
+$script:pendingDisconnectAt = $null
 if ($null -ne $dev -and -not $advWatcherStarted) {
   $null = Register-ObjectEvent -InputObject $dev -EventName 'ConnectionStatusChanged' -Action {
     try {
       if ($null -ne $Event.Sender -and $Event.Sender.ConnectionStatus -eq [Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Disconnected) {
-        $script:isDisconnected = $true
-        [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
-        [Console]::Out.Flush()
+        if ($eqType -eq 'bp_b05') {
+          if ($null -eq $script:pendingDisconnectAt) { $script:pendingDisconnectAt = [DateTime]::UtcNow }
+        } else {
+          $script:isDisconnected = $true
+          [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
+          [Console]::Out.Flush()
+        }
       }
     } catch {}
   }
 }
 
-$readyLabel = if ($subscribed.Count -gt 0) { $subscribed -join ',' } else { 'adv-0x181b' }
+$readyLabel = if ($script:subscribed.Count -gt 0) { $script:subscribed -join ',' } else { 'adv-0x181b' }
 [Console]::Out.WriteLine("READY|" + $readyLabel)
 [Console]::Out.Flush()
 while (-not $script:isDisconnected) {
+  if ($null -ne $script:pendingDisconnectAt -and (([DateTime]::UtcNow - $script:pendingDisconnectAt).TotalMilliseconds -ge 260)) {
+    $script:isDisconnected = $true
+    [Console]::Out.WriteLine("DISCONNECTED|BLE connection closed by device")
+    [Console]::Out.Flush()
+    break
+  }
   if ([Console]::In.Peek() -ge 0) {
     $line = [Console]::In.ReadLine()
     if ($null -eq $line -or $line -eq '__QUIT__') { break }
-    if ($line -and $null -ne $writeChar) {
+    if ($line -and $null -ne $script:writeChar) {
       try {
         $dw = New-Object Windows.Storage.Streams.DataWriter
         $dw.WriteBytes([System.Text.Encoding]::UTF8.GetBytes($line + "\`n"))

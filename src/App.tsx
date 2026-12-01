@@ -24,6 +24,13 @@ import {
   Scale,
   Flag,
   ArrowUpRight,
+  MessageSquare,
+  Newspaper,
+  History,
+  UserCheck,
+  Type,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import type {
   Booking,
@@ -70,8 +77,15 @@ import {
   STYLE_THEME_OPTIONS,
   applyBackgroundSettingsToDom,
   applyStyleThemeToDom,
+  clampFontScale,
+  DEFAULT_FONT_SCALE,
+  FONT_SCALE_STEP,
   getInitialBackgroundSettings,
   getInitialStyleTheme,
+  getInitialTabFontScales,
+  MAX_FONT_SCALE,
+  MIN_FONT_SCALE,
+  saveTabFontScales,
 } from './utils/themes';
 import { LoginView } from './components/LoginView';
 import { PublicBookingView } from './components/PublicBookingView';
@@ -123,6 +137,14 @@ type NavTab =
   | 'services'
   | 'notifications'
   | 'trainer_portal'
+  | 'trainer_schedule'
+  | 'trainer_clients'
+  | 'trainer_chat'
+  | 'trainer_exercises'
+  | 'trainer_programs'
+  | 'trainer_blog'
+  | 'trainer_history'
+  | 'trainer_profile'
   | 'client_portal';
 
 interface AppStateData {
@@ -156,7 +178,7 @@ interface AppStateData {
 const ROLE_DEFAULT_TAB: Record<UserAccount['role'], NavTab> = {
   owner: 'overview',
   admin: 'schedule',
-  trainer: 'trainer_portal',
+  trainer: 'trainer_schedule',
   client: 'client_portal',
 };
 
@@ -226,6 +248,29 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('atlant_sidebar_collapsed') === '1';
   });
+  const [tabFontScales, setTabFontScales] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    setTabFontScales(getInitialTabFontScales(currentUser?.id));
+  }, [currentUser?.id]);
+
+  const currentTabFontScale = clampFontScale(tabFontScales[activeTab], DEFAULT_FONT_SCALE);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--tab-font-scale', String(currentTabFontScale));
+  }, [currentTabFontScale]);
+
+  const updateTabFontScale = useCallback(
+    (tabKey: string, nextScale: number) => {
+      const clamped = clampFontScale(nextScale);
+      setTabFontScales((prev) => {
+        const next = { ...prev, [tabKey]: clamped };
+        saveTabFontScales(next, currentUser?.id);
+        return next;
+      });
+    },
+    [currentUser?.id]
+  );
 
   useEffect(() => {
     currentUserRef.current = currentUser;
@@ -251,7 +296,7 @@ export default function App() {
       if (event.data?.type === 'NOTIFICATION_CLICKED') {
         const user = currentUserRef.current;
         if (user && isStaffRole(user.role)) {
-          setActiveTab(user.role === 'trainer' ? 'trainer_portal' : 'schedule');
+          setActiveTab(user.role === 'trainer' ? 'trainer_schedule' : 'schedule');
         }
       }
     };
@@ -580,8 +625,17 @@ export default function App() {
             }
           } else if (msg.event === 'messenger:message') {
             const mmsg = msg.payload as MessengerMessage;
+            const viewer = currentUserRef.current;
             setData((prev) => {
               if (!prev) return prev;
+              if (
+                viewer &&
+                (viewer.role === 'client' || viewer.role === 'trainer') &&
+                mmsg.clientId !== 'general_chat' &&
+                !prev.clients.some((c) => c.id === mmsg.clientId)
+              ) {
+                return prev;
+              }
               const existing = prev.messengerMessages || [];
               if (existing.some((x) => x.id === mmsg.id)) return prev;
               return { ...prev, messengerMessages: [...existing, mmsg] };
@@ -739,10 +793,10 @@ export default function App() {
                 ? {
                     ...rawCl,
                     userId: undefined,
-                    phone: 'Скрыто (защита базы)',
-                    email: 'Скрыто',
-                    telegram: 'Скрыто',
                     telegramChatId: undefined,
+                    maxUserId: undefined,
+                    maxChatId: undefined,
+                    vkUserId: undefined,
                   }
                 : rawCl;
             setData((prev) => {
@@ -754,6 +808,37 @@ export default function App() {
                     clients: prev.clients.map((c) => (c.id === cl.id ? cl : c)),
                   }
                 : prev;
+            });
+          } else if (msg.event === 'client:created') {
+            const rawCl = msg.payload as ClientProfile;
+            if (!rawCl || !rawCl.id) return;
+            const viewer = currentUserRef.current;
+            if (!viewer || viewer.role === 'client') return;
+            if (
+              viewer.role === 'trainer' &&
+              rawCl.assignedTrainerId !== viewer.id &&
+              !(Array.isArray(rawCl.guestTrainerIds) && rawCl.guestTrainerIds.includes(viewer.id))
+            ) {
+              return;
+            }
+            const cl: ClientProfile =
+              viewer.role === 'trainer'
+                ? {
+                    ...rawCl,
+                    userId: undefined,
+                    telegramChatId: undefined,
+                    maxUserId: undefined,
+                    maxChatId: undefined,
+                    vkUserId: undefined,
+                  }
+                : rawCl;
+            setData((prev) => {
+              if (!prev) return prev;
+              if (prev.clients.some((c) => c.id === cl.id)) return prev;
+              return {
+                ...prev,
+                clients: [cl, ...prev.clients],
+              };
             });
           } else if (msg.event === 'client:transferred') {
             if (currentUserRef.current) {
@@ -923,11 +1008,38 @@ export default function App() {
   const navItems = useMemo(() => {
     if (!currentUser) return [];
     const role = currentUser.role;
-    const all: { id: NavTab; label: string; badge?: number; icon: React.ComponentType<{ className?: string }>; roles: UserAccount['role'][] }[] = [
+    const all: {
+      id: NavTab;
+      label: string;
+      badge?: number;
+      dividerBefore?: boolean;
+      icon: React.ComponentType<{ className?: string }>;
+      roles: UserAccount['role'][];
+    }[] = [
       { id: 'overview', label: 'Обзор и аналитика', icon: BarChart3, roles: ['owner', 'admin'] },
       { id: 'schedule', label: 'Расписание и записи', icon: CalendarClock, roles: ['owner', 'admin'] },
-      { id: 'session', label: 'Тренировочная сессия', icon: Activity, roles: ['owner', 'admin', 'trainer'] },
-      { id: 'exercises', label: 'База упражнений', icon: Dumbbell, roles: ['owner', 'admin', 'trainer'] },
+      { id: 'trainer_schedule', label: 'График и записи', icon: CalendarClock, roles: ['trainer'] },
+      { id: 'trainer_clients', label: 'Мои клиенты', icon: Users, roles: ['trainer'] },
+      {
+        id: 'trainer_chat',
+        label: 'Общий чат с клиентами',
+        badge: unreadMessagesCount > 0 ? unreadMessagesCount : undefined,
+        icon: MessageSquare,
+        roles: ['trainer'],
+      },
+      { id: 'trainer_exercises', label: 'База упражнений', icon: Dumbbell, roles: ['trainer'] },
+      { id: 'trainer_programs', label: 'Программы', icon: ClipboardList, roles: ['trainer'] },
+      { id: 'trainer_blog', label: 'Блог для соцсетей', icon: Newspaper, roles: ['trainer'] },
+      { id: 'trainer_history', label: 'Проведённые', icon: History, roles: ['trainer'] },
+      { id: 'trainer_profile', label: 'Мой профиль (О себе)', icon: UserCheck, roles: ['trainer'] },
+      {
+        id: 'session',
+        label: 'Тренировочная сессия',
+        dividerBefore: role === 'trainer',
+        icon: Activity,
+        roles: ['owner', 'admin', 'trainer'],
+      },
+      { id: 'exercises', label: 'База упражнений', icon: Dumbbell, roles: ['owner', 'admin'] },
       { id: 'clients', label: 'База клиентов', icon: Users, roles: ['owner', 'admin'] },
       { id: 'equipment', label: 'Оборудование BLE', icon: Cpu, roles: ['owner', 'admin', 'trainer'] },
       { id: 'services', label: 'Услуги и абонементы', icon: TicketPercent, roles: ['owner', 'admin'] },
@@ -938,7 +1050,13 @@ export default function App() {
         icon: Send,
         roles: ['owner', 'admin'],
       },
-      { id: 'trainer_portal', label: 'Приложение тренера (PWA)', icon: ClipboardList, roles: ['trainer', 'owner'] },
+      {
+        id: 'trainer_portal',
+        label: 'Приложение тренера (PWA)',
+        dividerBefore: role === 'owner',
+        icon: ClipboardList,
+        roles: ['owner'],
+      },
       { id: 'client_portal', label: 'Кабинет клиента (PWA)', icon: Smartphone, roles: ['client', 'owner'] },
     ];
     return all.filter((item) => item.roles.includes(role));
@@ -1098,34 +1216,36 @@ export default function App() {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={item.label}
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
-                  } ${
-                    active
-                      ? 'st-accent-bg shadow-sm'
-                      : 'st-muted hover:opacity-90'
-                  }`}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                      {item.label}
+                <React.Fragment key={item.id}>
+                  {item.dividerBefore && <div className="my-2 border-t st-border" />}
+                  <button
+                    type="button"
+                    title={item.label}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                    } ${
+                      active
+                        ? 'st-accent-bg shadow-sm'
+                        : 'st-muted hover:opacity-90'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                        {item.label}
+                      </span>
                     </span>
-                  </span>
-                  {item.badge && !sidebarCollapsed && (
-                    <span className={`font-mono text-[11px] font-bold ${active ? 'text-white' : 'st-accent-text'}`}>
-                      +{item.badge}
-                    </span>
-                  )}
-                </button>
+                    {item.badge && !sidebarCollapsed && (
+                      <span className={`font-mono text-[11px] font-bold ${active ? 'text-white' : 'st-accent-text'}`}>
+                        +{item.badge}
+                      </span>
+                    )}
+                  </button>
+                </React.Fragment>
               );
             })}
           </nav>
@@ -1231,6 +1351,41 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div
+              className="inline-flex items-center gap-1 rounded-lg border st-border st-surface-muted px-1.5 py-1 text-xs shrink-0"
+              title={`Размер шрифта на вкладке «${activeNavMeta?.label || 'текущая'}»`}
+            >
+              <Type className="w-3.5 h-3.5 st-accent-text shrink-0" />
+              <span className="hidden xl:inline text-[11px] st-muted mr-0.5">Шрифт:</span>
+              <button
+                type="button"
+                disabled={currentTabFontScale <= MIN_FONT_SCALE}
+                onClick={() => updateTabFontScale(activeTab, currentTabFontScale - FONT_SCALE_STEP)}
+                title="Уменьшить шрифт на этой вкладке"
+                aria-label="Уменьшить шрифт на этой вкладке"
+                className="p-0.5 rounded hover:opacity-80 disabled:opacity-35 cursor-pointer"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => updateTabFontScale(activeTab, DEFAULT_FONT_SCALE)}
+                title="Сбросить масштаб шрифта вкладки на 100%"
+                className="min-w-[36px] text-center font-mono text-[11px] font-semibold tabular-nums cursor-pointer"
+              >
+                {Math.round(currentTabFontScale * 100)}%
+              </button>
+              <button
+                type="button"
+                disabled={currentTabFontScale >= MAX_FONT_SCALE}
+                onClick={() => updateTabFontScale(activeTab, currentTabFontScale + FONT_SCALE_STEP)}
+                title="Увеличить шрифт на этой вкладке"
+                aria-label="Увеличить шрифт на этой вкладке"
+                className="p-0.5 rounded hover:opacity-80 disabled:opacity-35 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
             <label className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border st-border st-surface-muted text-xs">
               <Palette className="w-3.5 h-3.5 st-accent-text shrink-0" />
               <select
@@ -1284,7 +1439,7 @@ export default function App() {
           className={`flex-1 min-h-0 ${
             isSessionTab
               ? 'p-2.5 sm:p-3 overflow-y-auto lg:overflow-hidden'
-              : 'p-4 sm:p-6 lg:p-8 overflow-y-auto'
+              : 'tab-scale-area p-4 sm:p-6 lg:p-8 overflow-y-auto'
           }`}
         >
           {legalSuccessNotice && (
@@ -1469,6 +1624,8 @@ export default function App() {
                 activeBooking={activeBookingForSession}
                 initialProgramId={activeProgramIdForSession}
                 openFinishModalSignal={finishSessionSignal}
+                externalFontScale={tabFontScales.session}
+                onExternalFontScaleChange={(scale) => updateTabFontScale('session', scale)}
                 onActiveSessionStateChange={setActiveSessionBanner}
                 onSessionSaved={() => loadAppState(currentUser)}
                 onClientUpdated={(cl) =>
@@ -1876,7 +2033,9 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'trainer_portal' && currentUser.role !== 'admin' && currentUser.role !== 'client' && (
+          {(activeTab === 'trainer_portal' || activeTab.startsWith('trainer_')) &&
+            currentUser.role !== 'admin' &&
+            currentUser.role !== 'client' && (
             <TrainerMobilePortalView
               currentUser={currentUser}
               studios={data.studios}
@@ -1889,8 +2048,54 @@ export default function App() {
               programs={data.programs}
               clientSubscriptions={data.clientSubscriptions}
               trainerPosts={data.trainerPosts || []}
+              messengerMessages={data.messengerMessages || []}
               reviews={data.reviews || []}
               brandName={data.brandAbout?.brandName}
+              controlledTab={
+                activeTab === 'trainer_portal'
+                  ? undefined
+                  : (activeTab.replace('trainer_', '') as
+                      | 'schedule'
+                      | 'clients'
+                      | 'chat'
+                      | 'exercises'
+                      | 'programs'
+                      | 'blog'
+                      | 'history'
+                      | 'profile')
+              }
+              onControlledTabChange={
+                activeTab === 'trainer_portal'
+                  ? undefined
+                  : (nextTab) => setActiveTab(`trainer_${nextTab}` as NavTab)
+              }
+              onMessengerMessageAdded={(mmsg) =>
+                setData((prev) => {
+                  if (!prev) return prev;
+                  const existing = prev.messengerMessages || [];
+                  if (existing.some((x) => x.id === mmsg.id)) return prev;
+                  return { ...prev, messengerMessages: [...existing, mmsg] };
+                })
+              }
+              onMessengerMarkedRead={(clId) =>
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        messengerMessages: (prev.messengerMessages || []).map((m) =>
+                          !clId || m.clientId === clId ? { ...m, readByAdmin: true } : m
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onClientAdded={(cl) =>
+                setData((prev) => {
+                  if (!prev) return prev;
+                  if (prev.clients.some((c) => c.id === cl.id)) return prev;
+                  return { ...prev, clients: [cl, ...prev.clients] };
+                })
+              }
               onLegalAccepted={({ user, record }) => {
                 setCurrentUser(user);
                 setData((prev) =>
@@ -2117,7 +2322,10 @@ export default function App() {
               subscriptions={data.clientSubscriptions}
               notifications={data.notificationLogs}
               messengerMessages={(data.messengerMessages || []).filter(
-                (m) => !data.clients[0] || m.clientId === data.clients[0].id
+                (m) =>
+                  !data.clients[0] ||
+                  m.clientId === data.clients[0].id ||
+                  m.clientId === 'general_chat'
               )}
               trainerPosts={(data.trainerPosts || []).filter(
                 (p) => p.status === 'published'

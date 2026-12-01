@@ -1121,15 +1121,33 @@ export async function waitForNextBpReading(opts?: {
     };
   }
 
-  opts?.onProgress?.('Тонометр готов — запустите измерение (START / MEM) на манжете...');
-  void handle.reconnect?.().catch(() => false);
+  const isAlreadyConnected = snapshot.bp.connectionState === 'connected' || snapshot.bp.streaming;
+  opts?.onProgress?.(
+    isAlreadyConnected
+      ? 'Тонометр подключён — нажмите физическую кнопку START или MEM на манжете...'
+      : 'Ожидание подключения тонометра — нажмите физическую кнопку START или MEM на манжете...'
+  );
+  if (!isAlreadyConnected) {
+    void handle.reconnect?.().catch(() => false);
+  }
 
-  const timeoutMs = opts?.timeoutMs ?? 60000;
+  const timeoutMs = opts?.timeoutMs ?? 95000;
   return new Promise((resolve) => {
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let lastProgressSent = snapshot.bp.lastStatus || '';
+    const onSnap = (snap: LiveSensorsSnapshot) => {
+      if (settled) return;
+      const st = snap.bp.lastStatus;
+      if (st && st !== lastProgressSent && (st.startsWith('Манжета:') || st.startsWith('Тонометр ('))) {
+        lastProgressSent = st;
+        opts?.onProgress?.(st);
+      }
+    };
+    listeners.add(onSnap);
     const cleanupTimers = (timer: ReturnType<typeof setTimeout>) => {
       clearTimeout(timer);
+      listeners.delete(onSnap);
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
@@ -1175,23 +1193,25 @@ export async function waitForNextBpReading(opts?: {
         pulse: 0,
         measuredAt: new Date().toTimeString().slice(0, 5),
         message:
-          'Таймаут ожидания замера манжеты (60 сек). Запустите измерение (START / MEM) на тонометре.',
+          'Таймаут ожидания замера манжеты (95 сек). Нажмите физическую кнопку START или MEM на тонометре.',
       });
     }, timeoutMs);
 
     if (handle.reconnect) {
       let attempt = 0;
       pollTimer = setInterval(() => {
-        if (!settled && !snapshot.bp.streaming) {
-          attempt += 1;
-          setHardwareConnectionStatus('bp_b05', {
-            connectionState: 'reconnecting',
-            reconnectAttempt: attempt,
-            lastStatus: `Попытка переподключения (${attempt})...`,
-          });
-          void handle.reconnect?.().catch(() => false);
+        if (settled) return;
+        if (snapshot.bp.connectionState === 'connected' || snapshot.bp.streaming) {
+          return;
         }
-      }, 2500);
+        attempt += 1;
+        setHardwareConnectionStatus('bp_b05', {
+          connectionState: 'reconnecting',
+          reconnectAttempt: attempt,
+          lastStatus: `Попытка переподключения (${attempt})...`,
+        });
+        void handle.reconnect?.().catch(() => false);
+      }, 5000);
     }
 
     bpWaiters.add(onPacket);

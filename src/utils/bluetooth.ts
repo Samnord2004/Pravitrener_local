@@ -342,8 +342,8 @@ async function connectGattWithRetry(
         await new Promise((r) => setTimeout(r, 250));
       }
       const server = await device.gatt!.connect();
-      // Keep settle short for fast-sleeping BP cuffs, allow slightly longer settle for Mi Scale 2
-      const firstSettleMs = type === 'bp_b05' ? 120 : type === 'xiaomi_scale' ? 280 : 180;
+      // Keep settle tuned per sensor: BP cuffs need ~260ms for 0x1810 CCCD readiness, Mi Scale 2 uses 280ms
+      const firstSettleMs = type === 'bp_b05' ? 260 : type === 'xiaomi_scale' ? 280 : 180;
       await new Promise((r) => setTimeout(r, attempt === 1 ? firstSettleMs : 400));
       return server;
     } catch (err) {
@@ -787,7 +787,9 @@ async function subscribeBloodPressureCharacteristics(
   const matchingOem =
     discoveredSet.size > 0
       ? oemCandidates.filter(([svcUuid]) => discoveredSet.has(serviceUuidToShortHex(svcUuid)))
-      : oemCandidates;
+      : cleanups.length === 0
+      ? oemCandidates
+      : [];
 
   if (matchingOem.length > 0) {
     await probeOemList(matchingOem);
@@ -1130,6 +1132,9 @@ export async function connectRealBleDeviceStream(params: {
     let reconnecting = false;
     let scaleAdvArmed = false;
     let lastScaleAdvAt = 0;
+    let bpAdvArmed = false;
+    let bpSilentBackoffAttempt = 0;
+    let bpInStandby = initialConnectInStandby;
 
     const isMiScaleWeightRemovedFrame = (dv: DataView) =>
       dv.byteLength >= 13 && (dv.getUint8(1) & 0x80) !== 0;
@@ -1499,14 +1504,15 @@ export async function connectRealBleDeviceStream(params: {
 
     let reconnectAttempt = 0;
 
-    const tryReconnectOnce = async (): Promise<boolean> => {
+    const tryReconnectOnce = async (silentProbe = false): Promise<boolean> => {
       if (manualDisconnect || reconnecting || !device.gatt) return false;
       if (params.type === 'xiaomi_scale' && Date.now() - lastScaleAdvAt < 10000) {
         return false;
       }
       reconnecting = true;
       reconnectAttempt += 1;
-      if (!(params.type === 'xiaomi_scale' && scaleAdvArmed)) {
+      if (!(params.type === 'xiaomi_scale' && scaleAdvArmed) && !(params.type === 'bp_b05' && silentProbe)) {
+        if (params.type === 'bp_b05') bpInStandby = true;
         params.onReconnecting?.(
           reconnectAttempt,
           `Попытка переподключения (${deviceName}) #${reconnectAttempt}...`
@@ -1515,11 +1521,20 @@ export async function connectRealBleDeviceStream(params: {
       try {
         if (device.gatt.connected && subscriptionCleanups.length > 0) {
           reconnectAttempt = 0;
+          if (params.type === 'bp_b05') {
+            bpSilentBackoffAttempt = 0;
+            if (bpInStandby) {
+              bpInStandby = false;
+              params.onReconnected?.(`Тонометр (${deviceName}) активен — нажмите START или MEM`);
+            }
+          }
           return true;
         }
         if (!device.gatt.connected || !server) {
           server = await device.gatt.connect();
-          await new Promise((r) => setTimeout(r, params.type === 'xiaomi_scale' ? 240 : 150));
+          await new Promise((r) =>
+            setTimeout(r, params.type === 'xiaomi_scale' ? 240 : params.type === 'bp_b05' ? 260 : 150)
+          );
         }
         if (!server) return false;
         const svcs =
@@ -1528,6 +1543,10 @@ export async function connectRealBleDeviceStream(params: {
             : await inspectDiscoveredServices(server, 1);
         await bindChannelsForServer(server, svcs);
         reconnectAttempt = 0;
+        if (params.type === 'bp_b05') {
+          bpSilentBackoffAttempt = 0;
+          bpInStandby = false;
+        }
         params.onReconnected?.(
           params.type === 'bp_b05'
             ? `Тонометр (${deviceName}) активен — приём данных замера`
@@ -1535,12 +1554,18 @@ export async function connectRealBleDeviceStream(params: {
         );
         return true;
       } catch {
+        if (params.type === 'bp_b05') {
+          bpSilentBackoffAttempt += 1;
+          bpInStandby = true;
+        }
         if (!manualDisconnect && isEpisodicBle && Date.now() - lastScaleAdvAt > 10000) {
-          params.onStandby?.(
-            params.type === 'bp_b05'
-              ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
-              : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
-          );
+          if (!(params.type === 'bp_b05' && silentProbe)) {
+            params.onStandby?.(
+              params.type === 'bp_b05'
+                ? `Тонометр (${deviceName}) в режиме ожидания (сон после 40 сек тишины) — нажмите START или MEM на манжете.`
+                : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
+            );
+          }
         }
         return false;
       } finally {
@@ -1551,10 +1576,18 @@ export async function connectRealBleDeviceStream(params: {
     const scheduleStandbyReconnect = () => {
       if (manualDisconnect || !isEpisodicBle) return;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      const delayMs = params.type === 'xiaomi_scale' && scaleAdvArmed ? 5500 : 2200;
+      const delayMs =
+        params.type === 'xiaomi_scale'
+          ? scaleAdvArmed
+            ? 5500
+            : 2200
+          : bpAdvArmed
+          ? 15000
+          : Math.min(15000, 5000 + bpSilentBackoffAttempt * 3000);
+      const useSilentProbe = params.type === 'bp_b05';
       reconnectTimer = setTimeout(async () => {
         if (manualDisconnect) return;
-        const ok = await tryReconnectOnce();
+        const ok = await tryReconnectOnce(useSilentProbe);
         if (!ok && !manualDisconnect && !(device.gatt?.connected && subscriptionCleanups.length > 0)) {
           scheduleStandbyReconnect();
         }
@@ -1577,19 +1610,23 @@ export async function connectRealBleDeviceStream(params: {
             }
           }
         }
+        if (params.type === 'bp_b05') {
+          bpSilentBackoffAttempt = 0;
+        }
         if (
           !parsedAdvPayload &&
           !(params.type === 'xiaomi_scale' && Date.now() - lastScaleAdvAt < 10000) &&
           !(device.gatt?.connected && subscriptionCleanups.length > 0) &&
           !reconnecting
         ) {
-          void tryReconnectOnce();
+          void tryReconnectOnce(false);
         }
       };
       device.addEventListener?.('advertisementreceived', onAdv);
       try {
         await device.watchAdvertisements();
         scaleAdvArmed = params.type === 'xiaomi_scale';
+        bpAdvArmed = params.type === 'bp_b05';
       } catch {
         // watchAdvertisements may be blocked by browser flags; GATT still handles reconnection
       }
@@ -1602,10 +1639,14 @@ export async function connectRealBleDeviceStream(params: {
       if (manualDisconnect || !setupComplete) return;
       clearSubscriptions();
       if (isEpisodicBle) {
+        if (params.type === 'bp_b05') {
+          bpInStandby = true;
+          bpSilentBackoffAttempt = 0;
+        }
         if (!(params.type === 'xiaomi_scale' && Date.now() - lastScaleAdvAt < 10000)) {
           const standbyText =
             params.type === 'bp_b05'
-              ? `Тонометр (${deviceName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              ? `Тонометр (${deviceName}) в режиме ожидания (сон после 40 сек тишины) — нажмите START или MEM на манжете.`
               : `Весы (${deviceName}) в режиме ожидания — встаньте на платформу для автоматического замера.`;
           params.onStandby?.(standbyText);
         }
@@ -1676,7 +1717,7 @@ export async function connectRealBleDeviceStream(params: {
             device.gatt.disconnect?.();
           }
         },
-        reconnect: tryReconnectOnce,
+        reconnect: () => tryReconnectOnce(false),
         sendCommand: writeChar?.writeValue
           ? async (cmd: string) => {
               const bytes = new TextEncoder().encode(cmd);
@@ -2087,6 +2128,9 @@ export function decodeNativeBluetoothPayload(params: {
         });
         return;
       }
+      onProgress?.(
+        `Сырой пакет тонометра (${charUuid || 'GATT'}): ${formatDataViewHex(dv)}`
+      );
     }
     if (line) {
       const encoded = new TextEncoder().encode(line);
@@ -2475,15 +2519,22 @@ export async function connectNativeBluetoothStream(params: {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnecting = false;
     let reconnectAttempt = 0;
+    let desktopConnected = false;
+    let bpDesktopBackoffAttempt = 0;
 
-    const tryDesktopReconnect = async (): Promise<boolean> => {
+    const tryDesktopReconnect = async (silentProbe = false): Promise<boolean> => {
       if (manualDisconnect || reconnecting) return false;
+      if (params.type === 'bp_b05' && desktopConnected) {
+        return true;
+      }
       reconnecting = true;
       reconnectAttempt += 1;
-      params.onReconnecting?.(
-        reconnectAttempt,
-        `Попытка переподключения (${displayName}) #${reconnectAttempt}...`
-      );
+      if (!(params.type === 'bp_b05' && silentProbe)) {
+        params.onReconnecting?.(
+          reconnectAttempt,
+          `Попытка переподключения (${displayName}) #${reconnectAttempt}...`
+        );
+      }
       try {
         const next = await deskBt.connect({
           type: params.type,
@@ -2497,26 +2548,34 @@ export async function connectNativeBluetoothStream(params: {
         });
         if (next.success) {
           reconnectAttempt = 0;
+          bpDesktopBackoffAttempt = 0;
+          desktopConnected = true;
           params.onReconnected?.(
             params.type === 'bp_b05'
-              ? `Тонометр (${next.deviceName || displayName}) активен — приём данных замера`
+              ? `Тонометр (${next.deviceName || displayName}) активен — нажмите START или MEM`
               : `Весы (${next.deviceName || displayName}) активны — приём взвешивания`
           );
           return true;
         }
-        if (!manualDisconnect && isEpisodicBle) {
+        if (params.type === 'bp_b05') {
+          bpDesktopBackoffAttempt += 1;
+        }
+        if (!manualDisconnect && isEpisodicBle && !(params.type === 'bp_b05' && silentProbe)) {
           params.onStandby?.(
             params.type === 'bp_b05'
-              ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              ? `Тонометр (${displayName}) в режиме ожидания (сон после 40 сек тишины) — нажмите START или MEM на манжете.`
               : `Весы (${displayName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
           );
         }
         return false;
       } catch {
-        if (!manualDisconnect && isEpisodicBle) {
+        if (params.type === 'bp_b05') {
+          bpDesktopBackoffAttempt += 1;
+        }
+        if (!manualDisconnect && isEpisodicBle && !(params.type === 'bp_b05' && silentProbe)) {
           params.onStandby?.(
             params.type === 'bp_b05'
-              ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              ? `Тонометр (${displayName}) в режиме ожидания (сон после 40 сек тишины) — нажмите START или MEM на манжете.`
               : `Весы (${displayName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
           );
         }
@@ -2529,13 +2588,18 @@ export async function connectNativeBluetoothStream(params: {
     const scheduleDesktopStandbyReconnect = () => {
       if (manualDisconnect || !isEpisodicBle) return;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      const delayMs =
+        params.type === 'xiaomi_scale'
+          ? 5000
+          : Math.min(15000, 6000 + bpDesktopBackoffAttempt * 3000);
+      const useSilentProbe = params.type === 'bp_b05';
       reconnectTimer = setTimeout(async () => {
         if (manualDisconnect) return;
-        const ok = await tryDesktopReconnect();
-        if (!ok && !manualDisconnect) {
+        const ok = await tryDesktopReconnect(useSilentProbe);
+        if (!ok && !manualDisconnect && !(params.type === 'bp_b05' && desktopConnected)) {
           scheduleDesktopStandbyReconnect();
         }
-      }, params.type === 'xiaomi_scale' ? 5000 : 2800);
+      }, delayMs);
     };
 
     const unsub = deskBt.onEvent((ev) => {
@@ -2553,10 +2617,12 @@ export async function connectNativeBluetoothStream(params: {
           onProgress: params.onProgress,
         });
       } else if (ev.type === 'disconnected' && !manualDisconnect) {
+        desktopConnected = false;
+        bpDesktopBackoffAttempt = 0;
         if (isEpisodicBle && params.onStandby) {
           params.onStandby(
             params.type === 'bp_b05'
-              ? `Тонометр (${displayName}) в режиме ожидания — нажмите START или MEM на манжете, замер передастся автоматически.`
+              ? `Тонометр (${displayName}) в режиме ожидания (сон после 40 сек тишины) — нажмите START или MEM на манжете.`
               : `Весы (${displayName}) в режиме ожидания — встаньте на платформу для автоматического замера.`
           );
           scheduleDesktopStandbyReconnect();
@@ -2603,6 +2669,7 @@ export async function connectNativeBluetoothStream(params: {
         },
       };
     }
+    desktopConnected = true;
 
     return {
       result: {
@@ -2614,6 +2681,7 @@ export async function connectNativeBluetoothStream(params: {
       handle: {
         disconnect: async () => {
           manualDisconnect = true;
+          desktopConnected = false;
           if (reconnectTimer) {
             clearTimeout(reconnectTimer);
             reconnectTimer = null;
@@ -2621,7 +2689,7 @@ export async function connectNativeBluetoothStream(params: {
           unsub();
           await deskBt.disconnect(params.type);
         },
-        reconnect: tryDesktopReconnect,
+        reconnect: () => tryDesktopReconnect(false),
         sendCommand: async (cmd: string) => {
           await deskBt.write(params.type, cmd);
         },
@@ -2911,7 +2979,7 @@ export async function measureBloodPressureBle(opts?: {
       };
     }
 
-    const server = await connectGattWithRetry(selectedDevice, 3);
+    const server = await connectGattWithRetry(selectedDevice, 3, 'bp_b05');
     const discoveredServices = await inspectDiscoveredServices(server, 2);
     let batteryPct: number | undefined;
     const deviceName = selectedDevice.name || 'Тонометр BLE';
@@ -2921,6 +2989,7 @@ export async function measureBloodPressureBle(opts?: {
       (resolve, reject) => {
         let settled = false;
         let retryTimer: ReturnType<typeof setTimeout> | null = null;
+        let timeout: ReturnType<typeof setTimeout> | null = null;
         let reconnecting = false;
         let dropCount = 0;
         let currentUnbind: (() => void) | null = null;
@@ -2932,6 +3001,10 @@ export async function measureBloodPressureBle(opts?: {
         };
 
         const cleanupListeners = () => {
+          if (timeout) {
+            clearTimeout(timeout);
+            timeout = null;
+          }
           if (retryTimer) {
             clearTimeout(retryTimer);
             retryTimer = null;
@@ -2946,18 +3019,22 @@ export async function measureBloodPressureBle(opts?: {
           currentUnbind = null;
         };
 
-        const timeout = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanupListeners();
-          reject(
-            new Error(
-              lastRawDebug
-                ? `Тонометр подключён (${deviceName}), получены пакеты [${lastRawDebug}], но формат не совпал с 0x1810. Сообщите эти байты для точного парсинга.`
-                : 'Таймаут ожидания замера манжеты (60 сек). Запустите измерение на тонометре (START) или нажмите MEM для передачи результата.'
-            )
-          );
-        }, 60000);
+        const armTimeout = () => {
+          if (timeout) clearTimeout(timeout);
+          timeout = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanupListeners();
+            reject(
+              new Error(
+                lastRawDebug
+                  ? `Тонометр подключён (${deviceName}), получены пакеты [${lastRawDebug}], но формат не совпал с 0x1810. Сообщите эти байты для точного парсинга.`
+                  : 'Таймаут ожидания замера манжеты (95 сек). Нажмите физическую кнопку START или MEM на тонометре.'
+              )
+            );
+          }, 95000);
+        };
+        armTimeout();
 
         const attachToServer = async (srv: GattServerLike) => {
           const svcs =
@@ -2969,7 +3046,6 @@ export async function measureBloodPressureBle(opts?: {
             (parsed) => {
               if (settled) return;
               settled = true;
-              clearTimeout(timeout);
               cleanupListeners();
               resolve(parsed);
             },
@@ -2977,7 +3053,10 @@ export async function measureBloodPressureBle(opts?: {
               lastRawDebug = `${svc}: ${hex}`;
               opts?.onProgress?.(`Сырой пакет (${svc}): ${hex}`);
             },
-            opts?.onProgress,
+            (msg) => {
+              if (msg.startsWith('Манжета:')) armTimeout();
+              opts?.onProgress?.(msg);
+            },
             svcs
           );
           try {
@@ -2996,7 +3075,7 @@ export async function measureBloodPressureBle(opts?: {
           if (retryTimer) clearTimeout(retryTimer);
           retryTimer = setTimeout(() => {
             void attemptMeasurementReconnect();
-          }, 1400);
+          }, 3500);
         };
 
         const attemptMeasurementReconnect = async () => {
@@ -3005,10 +3084,10 @@ export async function measureBloodPressureBle(opts?: {
           try {
             const nextSrv = selectedDevice.gatt.connected
               ? await selectedDevice.gatt.connect()
-              : await connectGattWithRetry(selectedDevice, 1);
+              : await connectGattWithRetry(selectedDevice, 1, 'bp_b05');
             if (!settled) {
               await attachToServer(nextSrv);
-              opts?.onProgress?.(`Тонометр (${deviceName}) снова активен — ожидание результата...`);
+              opts?.onProgress?.(`Тонометр (${deviceName}) активен — нажмите START или MEM на манжете...`);
             }
           } catch {
             if (!settled) {
@@ -3048,7 +3127,6 @@ export async function measureBloodPressureBle(opts?: {
               return;
             }
             settled = true;
-            clearTimeout(timeout);
             cleanupListeners();
             reject(err);
           });

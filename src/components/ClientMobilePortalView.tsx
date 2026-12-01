@@ -121,6 +121,7 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
   const [selectedMethodologyBlockId, setSelectedMethodologyBlockId] = useState<string>('');
   const [chosenMethodologyNotice, setChosenMethodologyNotice] = useState<string>('');
   const [chatText, setChatText] = useState('');
+  const [chatMode, setChatMode] = useState<'direct' | 'general'>('direct');
   const [sendingChat, setSendingChat] = useState(false);
   const isOnline = useOnlineStatus();
 
@@ -360,6 +361,14 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
     }
   };
 
+  const visibleChatMessages = useMemo(
+    () =>
+      messengerMessages.filter((m) =>
+        chatMode === 'general' ? m.clientId === 'general_chat' : m.clientId !== 'general_chat'
+      ),
+    [messengerMessages, chatMode]
+  );
+
   const handleSendClientChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatText.trim() || !isOnline) return;
@@ -368,7 +377,7 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
       const msg = await apiRequest<MessengerMessage>('/api/messenger/messages', {
         method: 'POST',
         body: JSON.stringify({
-          clientId: client?.id,
+          clientId: chatMode === 'general' ? 'general_chat' : client?.id,
           channel: 'web_chat',
           text: chatText.trim(),
         }),
@@ -1462,18 +1471,48 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
       {/* TAB: CHAT & ALERTS */}
       {tab === 'alerts' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Studio Chat */}
+          {/* Studio & Trainer Chat */}
           <div className="lg:col-span-7 rounded-2xl st-surface border st-border p-5 flex flex-col justify-between gap-4 min-h-[380px]">
-            <div className="flex items-center justify-between border-b st-border pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b st-border pb-3">
               <div>
-                <h3 className="font-display text-base font-bold">Чат с администратором студии</h3>
-                <div className="text-xs st-muted">Мгновенная переписка через Telegram / PWA-кабинет</div>
+                <h3 className="font-display text-base font-bold">
+                  {chatMode === 'general' ? 'Общий чат с тренером и клиентами' : 'Личный чат со студией и тренером'}
+                </h3>
+                <div className="text-xs st-muted">
+                  {chatMode === 'general'
+                    ? 'Общие объявления, вопросы по расписанию и общение в группе'
+                    : 'Мгновенная переписка через Telegram / PWA-кабинет'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-lg st-surface-muted border st-border">
+                <button
+                  type="button"
+                  onClick={() => setChatMode('direct')}
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    chatMode === 'direct' ? 'st-surface shadow-sm font-semibold' : 'st-muted'
+                  }`}
+                >
+                  Личный чат ({messengerMessages.filter((m) => m.clientId !== 'general_chat').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatMode('general')}
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    chatMode === 'general' ? 'st-surface shadow-sm font-semibold' : 'st-muted'
+                  }`}
+                >
+                  Общий чат ({messengerMessages.filter((m) => m.clientId === 'general_chat').length})
+                </button>
               </div>
             </div>
 
             <div className="flex-1 space-y-2.5 max-h-72 overflow-y-auto pr-1">
-              {messengerMessages.map((m) => {
-                const isMe = m.direction === 'inbound';
+              {visibleChatMessages.map((m) => {
+                const isMe =
+                  chatMode === 'general'
+                    ? m.direction === 'inbound' &&
+                      m.senderName === (client?.name || currentUser.name)
+                    : m.direction === 'inbound';
                 return (
                   <div key={m.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                     <div
@@ -1489,9 +1528,11 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                   </div>
                 );
               })}
-              {messengerMessages.length === 0 && (
+              {visibleChatMessages.length === 0 && (
                 <div className="py-10 text-center text-xs st-muted">
-                  Напишите администратору, чтобы подобрать удобное время, продлить абонемент или задать вопрос.
+                  {chatMode === 'general'
+                    ? 'В общем чате пока нет сообщений. Напишите вопрос тренеру или поприветствуйте группу.'
+                    : 'Напишите тренеру или администратору, чтобы подобрать время, продлить абонемент или задать вопрос.'}
                 </div>
               )}
             </div>
@@ -1501,7 +1542,13 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                 type="text"
                 value={chatText}
                 onChange={(e) => setChatText(e.target.value)}
-                placeholder={isOnline ? 'Написать администратору...' : 'Чат доступен при подключении к сети'}
+                placeholder={
+                  !isOnline
+                    ? 'Чат доступен при подключении к сети'
+                    : chatMode === 'general'
+                    ? 'Написать в общий чат...'
+                    : 'Написать тренеру или администратору...'
+                }
                 disabled={!isOnline}
                 className="flex-1 px-3 py-2 text-xs rounded-lg border st-border st-surface"
               />
