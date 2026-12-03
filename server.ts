@@ -28,6 +28,9 @@ import type {
   WorkoutProgram,
   ClientHandoverMode,
   ClientHandoverRecord,
+  ClientAnamnesis,
+  ClientAnamnesisFile,
+  ClientMedicalFileCategory,
   ClientProfile,
   TrainingSessionRecord,
   NotificationTemplate,
@@ -88,6 +91,7 @@ import {
   sanitizeExerciseCategory,
   sanitizeExerciseImageUrl,
 } from './src/utils/exerciseTransfer.ts';
+import { sanitizeCertificateDesign } from './src/utils/certificateDesign.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -252,6 +256,61 @@ function redactClientForTrainer(client: ClientProfile): ClientProfile {
     maxUserId: undefined,
     maxChatId: undefined,
     vkUserId: undefined,
+  };
+}
+
+function sanitizeAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return isValidStudioPhotoSrc(trimmed) ? trimmed : undefined;
+}
+
+const CLIENT_FILES_DIR = path.resolve(
+  process.env.STUDIO_DATA_DIR ? path.resolve(process.env.STUDIO_DATA_DIR) : path.resolve(process.cwd(), 'data'),
+  'client-anamnesis-files'
+);
+
+const ALLOWED_ANAMNESIS_CATEGORIES = new Set<ClientMedicalFileCategory>([
+  'doctor_conclusion',
+  'mri_scan',
+  'xray',
+  'ultrasound',
+  'analysis',
+  'other',
+]);
+
+const ALLOWED_ANAMNESIS_EXTS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.tif',
+  '.tiff',
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.txt',
+  '.dcm',
+]);
+
+const MAX_ANAMNESIS_FILE_BYTES = 12 * 1024 * 1024;
+
+function sanitizeAnamnesisInput(
+  raw: unknown,
+  authorName: string
+): ClientAnamnesis | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Partial<ClientAnamnesis>;
+  return {
+    complaints: typeof src.complaints === 'string' ? src.complaints.trim().slice(0, 3000) : '',
+    medicalHistory: typeof src.medicalHistory === 'string' ? src.medicalHistory.trim().slice(0, 4000) : '',
+    doctorRecommendations:
+      typeof src.doctorRecommendations === 'string' ? src.doctorRecommendations.trim().slice(0, 3000) : '',
+    updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    updatedByName: authorName,
   };
 }
 
@@ -594,6 +653,7 @@ async function deliverExternalNotification(params: {
 async function startServer() {
   const app = express();
   app.use('/api/exercises/import', express.json({ limit: '50mb' }));
+  app.use('/api/clients/:id/anamnesis-files', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '10mb' }));
 
   const server = http.createServer(app);
@@ -886,6 +946,7 @@ async function startServer() {
       birthDate,
       goal,
       contraindications,
+      avatarUrl,
       trainerProfile,
     } = (req.body || {}) as {
       name?: string;
@@ -897,6 +958,7 @@ async function startServer() {
       birthDate?: string;
       goal?: string;
       contraindications?: string;
+      avatarUrl?: string;
       trainerProfile?: unknown;
     };
 
@@ -912,6 +974,16 @@ async function startServer() {
     if (typeof telegramHandle === 'string') user.telegramHandle = telegramHandle.trim();
     if (typeof studioId === 'string' && db.studios.some((s) => s.id === studioId)) {
       user.studioId = studioId;
+    }
+    if (avatarUrl !== undefined) {
+      const cleanAvatar = sanitizeAvatarUrl(avatarUrl);
+      if (cleanAvatar === '') {
+        user.avatarUrl = undefined;
+      } else if (cleanAvatar) {
+        user.avatarUrl = cleanAvatar;
+      } else if (typeof avatarUrl === 'string' && avatarUrl.trim()) {
+        return res.status(400).json({ error: 'Некорректный формат фото профиля' });
+      }
     }
     if (typeof email === 'string') {
       const nextEmail = email.trim().toLowerCase();
@@ -933,6 +1005,9 @@ async function startServer() {
       linkedClient.phone = user.phone;
       linkedClient.email = user.email;
       linkedClient.telegram = user.telegramHandle;
+      if (avatarUrl !== undefined) {
+        linkedClient.avatarUrl = user.avatarUrl;
+      }
       if (user.studioId && db.studios.some((s) => s.id === user.studioId)) {
         linkedClient.studioId = user.studioId;
       }
@@ -1931,18 +2006,23 @@ async function startServer() {
     if (!name) {
       return res.status(400).json({ error: 'Укажите название абонемента или сертификата' });
     }
+    const planType = body.type === 'certificate' ? 'certificate' : 'subscription';
     const plan: SubscriptionPlan = {
       id: uid('plan'),
       name,
-      type: body.type === 'certificate' ? 'certificate' : 'subscription',
+      type: planType,
       sessionsCount: Math.max(1, Math.round(Number(body.sessionsCount) || 1)),
       priceRub: Math.max(0, Math.round(Number(body.priceRub) || 0)),
       validityDays: Math.max(1, Math.round(Number(body.validityDays) || 90)),
       description: (body.description || '').trim(),
       active: body.active !== false,
+      ...(planType === 'certificate' && body.certificateDesign
+        ? { certificateDesign: sanitizeCertificateDesign(body.certificateDesign) }
+        : {}),
     };
     db.subscriptionPlans.push(plan);
     saveDb(db);
+    broadcast('subscription-plan:updated', plan);
     res.json(plan);
   });
 
@@ -1964,7 +2044,13 @@ async function startServer() {
     }
     if (typeof body.description === 'string') plan.description = body.description.trim();
     if (typeof body.active === 'boolean') plan.active = body.active;
+    if (plan.type === 'certificate' && body.certificateDesign !== undefined) {
+      plan.certificateDesign = sanitizeCertificateDesign(body.certificateDesign);
+    } else if (plan.type === 'subscription') {
+      delete plan.certificateDesign;
+    }
     saveDb(db);
+    broadcast('subscription-plan:updated', plan);
     res.json(plan);
   });
 
@@ -1974,7 +2060,232 @@ async function startServer() {
     if (!plan) return res.status(404).json({ error: 'Тариф или сертификат не найден' });
     db.subscriptionPlans = db.subscriptionPlans.filter((p) => p.id !== plan.id);
     saveDb(db);
+    broadcast('subscription-plan:deleted', { id: plan.id });
     res.json({ ok: true, id: plan.id });
+  });
+
+  // In-app Client Request for Subscriptions & Gift Certificates (Pending Admin/Owner Activation)
+  app.post('/api/client-subscriptions/purchase', requireAuth(['client', 'owner', 'admin']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+    const db = getDb();
+    const body = req.body as {
+      planId?: string;
+      studioId?: string;
+      clientId?: string;
+      promoCode?: string;
+      recipientName?: string;
+      giftMessage?: string;
+      requestNote?: string;
+    };
+
+    const client =
+      currentUser.role === 'client'
+        ? db.clients.find((c) => c.userId === currentUser.id) || db.clients[0]
+        : (body.clientId ? db.clients.find((c) => c.id === body.clientId) : undefined) ||
+          db.clients.find((c) => c.userId === currentUser.id) ||
+          db.clients[0];
+
+    if (!client) {
+      return res.status(404).json({ error: 'Профиль клиента не найден' });
+    }
+
+    const plan = db.subscriptionPlans.find((p) => p.id === body.planId && p.active);
+    if (!plan) {
+      return res.status(404).json({ error: 'Выбранный тариф или сертификат недоступен' });
+    }
+
+    const studio =
+      db.studios.find((s) => s.id === body.studioId && s.active !== false) ||
+      db.studios.find((s) => s.id === client.studioId) ||
+      db.studios[0];
+    const targetStudioId = studio?.id || client.studioId;
+
+    let finalPriceRub = plan.priceRub;
+    let appliedPromo: PromoCode | undefined;
+    const cleanPromo = typeof body.promoCode === 'string' ? body.promoCode.trim().toUpperCase() : '';
+    if (cleanPromo) {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const foundPromo = db.promos.find(
+        (p) =>
+          p.active &&
+          p.code.toUpperCase() === cleanPromo &&
+          (p.studioId === 'all' || p.studioId === targetStudioId) &&
+          (!p.validUntil || p.validUntil >= todayStr)
+      );
+      if (!foundPromo) {
+        return res.status(400).json({ error: 'Промокод не найден или срок его действия истёк' });
+      }
+      appliedPromo = foundPromo;
+      finalPriceRub = Math.max(0, Math.round((plan.priceRub * (100 - foundPromo.discountPercent)) / 100));
+      foundPromo.usageCount = (foundPromo.usageCount || 0) + 1;
+    }
+
+    const startDateStr = new Date().toISOString().slice(0, 10);
+    const startDate = new Date(`${startDateStr}T00:00:00Z`);
+    const endDateStr = new Date(startDate.getTime() + Math.max(1, plan.validityDays) * 86400000)
+      .toISOString()
+      .slice(0, 10);
+
+    const prefix = plan.type === 'certificate' ? 'GIFT' : 'AB';
+    const recipientName =
+      plan.type === 'certificate' && typeof body.recipientName === 'string'
+        ? body.recipientName.trim().slice(0, 80)
+        : undefined;
+    const giftMessage =
+      plan.type === 'certificate' && typeof body.giftMessage === 'string'
+        ? body.giftMessage.trim().slice(0, 180)
+        : undefined;
+    const requestNote =
+      typeof body.requestNote === 'string' && body.requestNote.trim()
+        ? body.requestNote.trim().slice(0, 250)
+        : undefined;
+
+    const sub: ClientSubscription = {
+      id: uid('csub'),
+      clientId: client.id,
+      clientName: client.name,
+      planId: plan.id,
+      planName: plan.name,
+      type: plan.type,
+      code: `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`,
+      totalSessions: plan.sessionsCount,
+      remainingSessions: plan.sessionsCount,
+      purchasedAt: startDateStr,
+      expiresAt: endDateStr,
+      studioId: targetStudioId,
+      status: 'pending',
+      priceRub: finalPriceRub,
+      purchasedByClient: true,
+      ...(requestNote ? { requestNote } : {}),
+      ...(recipientName ? { recipientName } : {}),
+      ...(giftMessage ? { giftMessage } : {}),
+      ...(plan.type === 'certificate' && plan.certificateDesign
+        ? { certificateDesign: sanitizeCertificateDesign(plan.certificateDesign) }
+        : {}),
+    };
+
+    const usage = {
+      id: uid('su'),
+      clientSubscriptionId: sub.id,
+      clientId: client.id,
+      clientName: client.name,
+      planName: plan.name,
+      usedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      delta: 0,
+      note: `Запрос клиента (${sub.code}) · ожидает активации · ${finalPriceRub.toLocaleString('ru-RU')} ₽${
+        appliedPromo ? ` (промокод ${appliedPromo.code})` : ''
+      }${requestNote ? ` · ${requestNote}` : ''}`,
+      studioId: sub.studioId,
+    };
+
+    db.clientSubscriptions.unshift(sub);
+    db.subscriptionUsages.unshift(usage);
+
+    const notifLog: NotificationLog = {
+      id: uid('nlog'),
+      channel: 'push',
+      recipientName: client.name,
+      recipientContact: client.telegram || client.phone || client.email,
+      clientId: client.id,
+      subject:
+        plan.type === 'certificate'
+          ? 'Запрос на подарочный сертификат'
+          : 'Запрос на оформление абонемента',
+      messagePreview: `${client.name} отправил(а) запрос: «${plan.name}» (${sub.code}), ${sub.totalSessions} зан., ${finalPriceRub.toLocaleString('ru-RU')} ₽. Требуется активация администратором или владельцем.${
+        requestNote ? ` Комментарий: ${requestNote}` : ''
+      }`,
+      cabinetLink: `/?cabinet=client&clientId=${client.id}`,
+      status: 'delivered',
+      sentAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    db.notificationLogs.unshift(notifLog);
+
+    saveDb(db);
+    broadcast('client-subscription:created', sub);
+    broadcast('notification:push', notifLog);
+    res.json({
+      subscription: sub,
+      usage,
+      finalPriceRub,
+      appliedPromoCode: appliedPromo?.code || null,
+    });
+  });
+
+  // Activate Pending Client Subscription / Certificate (Owner or Admin)
+  app.post('/api/client-subscriptions/:id/activate', requireAuth(['owner', 'admin']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+    const db = getDb();
+    const sub = db.clientSubscriptions.find((s) => s.id === req.params.id);
+    if (!sub) return res.status(404).json({ error: 'Абонемент или сертификат не найден' });
+
+    const plan = db.subscriptionPlans.find((p) => p.id === sub.planId);
+    const existingStartMs = /^\d{4}-\d{2}-\d{2}$/.test(sub.purchasedAt)
+      ? new Date(`${sub.purchasedAt}T00:00:00Z`).getTime()
+      : NaN;
+    const existingEndMs = /^\d{4}-\d{2}-\d{2}$/.test(sub.expiresAt)
+      ? new Date(`${sub.expiresAt}T00:00:00Z`).getTime()
+      : NaN;
+    const existingDiffDays =
+      Number.isFinite(existingStartMs) && Number.isFinite(existingEndMs)
+        ? Math.max(1, Math.round((existingEndMs - existingStartMs) / 86400000))
+        : null;
+    const validityDays = plan?.validityDays || existingDiffDays || 90;
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const startDate = new Date(`${todayStr}T00:00:00Z`);
+    const endDateStr = new Date(startDate.getTime() + Math.max(1, validityDays) * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+    if (sub.status === 'pending') {
+      sub.purchasedAt = todayStr;
+      sub.expiresAt = endDateStr;
+      if (sub.remainingSessions <= 0) {
+        sub.remainingSessions = sub.totalSessions;
+      }
+    }
+    sub.status = sub.remainingSessions > 0 ? 'active' : 'used';
+    sub.activatedAt = nowStr;
+    sub.activatedBy = currentUser.name;
+    delete sub.archivedAt;
+
+    db.subscriptionUsages.unshift({
+      id: uid('su'),
+      clientSubscriptionId: sub.id,
+      clientId: sub.clientId,
+      clientName: sub.clientName,
+      planName: sub.planName,
+      usedAt: nowStr,
+      delta: sub.remainingSessions,
+      note: `Активация студией (${sub.code}) · ${currentUser.name} · до ${sub.expiresAt}`,
+      studioId: sub.studioId,
+    });
+
+    const client = db.clients.find((c) => c.id === sub.clientId);
+    const notifLog: NotificationLog = {
+      id: uid('nlog'),
+      channel: 'push',
+      recipientName: sub.clientName,
+      recipientContact: client?.telegram || client?.phone || client?.email || sub.clientName,
+      clientId: sub.clientId,
+      subject:
+        sub.type === 'certificate'
+          ? 'Подарочный сертификат активирован'
+          : 'Абонемент активирован',
+      messagePreview: `Ваш ${
+        sub.type === 'certificate' ? 'подарочный сертификат' : 'абонемент'
+      } «${sub.planName}» (${sub.code}) активирован (${currentUser.name}). Доступно тренировок: ${sub.remainingSessions}, действует до ${sub.expiresAt}.`,
+      cabinetLink: `/?cabinet=client&clientId=${sub.clientId}`,
+      status: 'delivered',
+      sentAt: nowStr,
+    };
+    db.notificationLogs.unshift(notifLog);
+
+    saveDb(db);
+    broadcast('client-subscription:updated', sub);
+    broadcast('notification:push', notifLog);
+    res.json(sub);
   });
 
   // Issued Client Subscriptions & Certificates
@@ -1988,6 +2299,9 @@ async function startServer() {
       purchasedAt,
       expiresAt,
       sessionsCount,
+      recipientName,
+      giftMessage,
+      certificateDesign,
     } = req.body as {
       clientId: string;
       planId: string;
@@ -1996,6 +2310,9 @@ async function startServer() {
       purchasedAt?: string;
       expiresAt?: string;
       sessionsCount?: number;
+      recipientName?: string;
+      giftMessage?: string;
+      certificateDesign?: unknown;
     };
     const client = db.clients.find((c) => c.id === clientId);
     const plan = db.subscriptionPlans.find((p) => p.id === planId);
@@ -2017,6 +2334,11 @@ async function startServer() {
         ? Math.round(sessionsCount)
         : plan.sessionsCount;
     const prefix = plan.type === 'certificate' ? 'GIFT' : 'AB';
+    const resolvedDesign =
+      plan.type === 'certificate'
+        ? sanitizeCertificateDesign(certificateDesign) ||
+          (plan.certificateDesign ? sanitizeCertificateDesign(plan.certificateDesign) : undefined)
+        : undefined;
     const sub: ClientSubscription = {
       id: uid('csub'),
       clientId: client.id,
@@ -2031,6 +2353,14 @@ async function startServer() {
       expiresAt: endDateStr,
       studioId: studioId || client.studioId,
       status: 'active',
+      priceRub: plan.priceRub,
+      ...(plan.type === 'certificate' && typeof recipientName === 'string' && recipientName.trim()
+        ? { recipientName: recipientName.trim().slice(0, 80) }
+        : {}),
+      ...(plan.type === 'certificate' && typeof giftMessage === 'string' && giftMessage.trim()
+        ? { giftMessage: giftMessage.trim().slice(0, 180) }
+        : {}),
+      ...(resolvedDesign ? { certificateDesign: resolvedDesign } : {}),
     };
     db.clientSubscriptions.unshift(sub);
     db.subscriptionUsages.unshift({
@@ -2045,10 +2375,12 @@ async function startServer() {
       studioId: sub.studioId,
     });
     saveDb(db);
+    broadcast('client-subscription:created', sub);
     res.json(sub);
   });
 
   app.patch('/api/client-subscriptions/:id', requireAuth(['owner', 'admin']), (req, res) => {
+    const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
     const db = getDb();
     const sub = db.clientSubscriptions.find((s) => s.id === req.params.id);
     if (!sub) return res.status(404).json({ error: 'Абонемент или сертификат не найден' });
@@ -2079,6 +2411,15 @@ async function startServer() {
     if (typeof body.totalSessions === 'number' && Number.isFinite(body.totalSessions) && body.totalSessions >= 1) {
       sub.totalSessions = Math.round(body.totalSessions);
     }
+    if (typeof body.recipientName === 'string') {
+      sub.recipientName = body.recipientName.trim().slice(0, 80) || undefined;
+    }
+    if (typeof body.giftMessage === 'string') {
+      sub.giftMessage = body.giftMessage.trim().slice(0, 180) || undefined;
+    }
+    if (sub.type === 'certificate' && body.certificateDesign !== undefined) {
+      sub.certificateDesign = sanitizeCertificateDesign(body.certificateDesign);
+    }
 
     const prevRemaining = sub.remainingSessions;
     if (typeof body.remainingSessions === 'number' && Number.isFinite(body.remainingSessions) && body.remainingSessions >= 0) {
@@ -2102,22 +2443,29 @@ async function startServer() {
     }
 
     if (
+      body.status === 'pending' ||
       body.status === 'active' ||
       body.status === 'used' ||
       body.status === 'expired' ||
       body.status === 'archived'
     ) {
+      const prevStatus = sub.status;
       sub.status = body.status;
+      if (body.status === 'active' && prevStatus !== 'active' && !sub.activatedAt) {
+        sub.activatedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        sub.activatedBy = currentUser.name;
+      }
       if (body.status === 'archived') {
         sub.archivedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
       } else {
         delete sub.archivedAt;
       }
-    } else if (sub.status !== 'archived') {
+    } else if (sub.status !== 'archived' && sub.status !== 'pending') {
       if (sub.remainingSessions <= 0) sub.status = 'used';
     }
 
     saveDb(db);
+    broadcast('client-subscription:updated', sub);
     res.json(sub);
   });
 
@@ -2125,7 +2473,8 @@ async function startServer() {
     const db = getDb();
     const { action } = req.body as { action?: 'archive' | 'delete' };
     const isWorkedOut = (s: ClientSubscription) =>
-      s.status === 'used' || s.status === 'expired' || s.remainingSessions <= 0;
+      s.status !== 'pending' &&
+      (s.status === 'used' || s.status === 'expired' || s.remainingSessions <= 0);
 
     if (action === 'delete') {
       const targetIds = new Set(
@@ -2159,6 +2508,7 @@ async function startServer() {
     db.clientSubscriptions = db.clientSubscriptions.filter((s) => s.id !== sub.id);
     db.subscriptionUsages = db.subscriptionUsages.filter((u) => u.clientSubscriptionId !== sub.id);
     saveDb(db);
+    broadcast('client-subscription:deleted', { id: sub.id });
     res.json({ ok: true, id: sub.id });
   });
 
@@ -2910,6 +3260,7 @@ async function startServer() {
         : typeof body.assignedTrainerId === 'string' && body.assignedTrainerId.trim()
         ? db.users.find((u) => u.id === body.assignedTrainerId && u.role === 'trainer')
         : undefined;
+    const cleanAvatar = sanitizeAvatarUrl(body.avatarUrl);
     const client: ClientProfile = {
       id: uid('cl'),
       name: trimmedName,
@@ -2918,6 +3269,7 @@ async function startServer() {
       phone: typeof body.phone === 'string' ? body.phone.trim() : '',
       email: typeof body.email === 'string' ? body.email.trim().toLowerCase() : '',
       telegram: typeof body.telegram === 'string' ? body.telegram.trim() : '',
+      ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
       studioId,
       ...(assignedTrainer
         ? { assignedTrainerId: assignedTrainer.id, assignedTrainerName: assignedTrainer.name }
@@ -2967,6 +3319,15 @@ async function startServer() {
       if (typeof body.contraindications === 'string') {
         client.contraindications = body.contraindications.trim();
       }
+      if (body.anamnesis !== undefined) {
+        const sanitizedAnamnesis = sanitizeAnamnesisInput(body.anamnesis, currentUser.name);
+        if (sanitizedAnamnesis) {
+          client.anamnesis = {
+            ...(client.anamnesis || {}),
+            ...sanitizedAnamnesis,
+          };
+        }
+      }
       if (typeof body.studioId === 'string' && db.studios.some((s) => s.id === body.studioId)) {
         client.studioId = body.studioId;
       }
@@ -2977,8 +3338,18 @@ async function startServer() {
           client.lastBirthdayGreetingYear = undefined;
         }
       }
+      if (body.avatarUrl !== undefined) {
+        const cleanAvatar = sanitizeAvatarUrl(body.avatarUrl);
+        if (cleanAvatar === '') {
+          client.avatarUrl = undefined;
+        } else if (cleanAvatar) {
+          client.avatarUrl = cleanAvatar;
+        } else if (typeof body.avatarUrl === 'string' && body.avatarUrl.trim()) {
+          return res.status(400).json({ error: 'Некорректный формат фото профиля' });
+        }
+      }
 
-      const linkedUser = db.users.find((u) => u.id === currentUser.id);
+      const linkedUser = client.userId ? db.users.find((u) => u.id === client.userId) : undefined;
       if (linkedUser) {
         linkedUser.name = client.name;
         linkedUser.avatarInitials = makeAvatarInitials(client.name);
@@ -2989,6 +3360,9 @@ async function startServer() {
         }
         linkedUser.telegramHandle = client.telegram;
         linkedUser.studioId = client.studioId;
+        if (body.avatarUrl !== undefined) {
+          linkedUser.avatarUrl = client.avatarUrl;
+        }
         saveDb(db);
         broadcast('user:updated', stripPassword(linkedUser));
       } else {
@@ -3008,6 +3382,15 @@ async function startServer() {
       if (typeof body.contraindications === 'string') {
         client.contraindications = body.contraindications.trim();
       }
+      if (body.anamnesis !== undefined) {
+        const sanitizedAnamnesis = sanitizeAnamnesisInput(body.anamnesis, currentUser.name);
+        if (sanitizedAnamnesis) {
+          client.anamnesis = {
+            ...(client.anamnesis || {}),
+            ...sanitizedAnamnesis,
+          };
+        }
+      }
       if (body.clientStatus === 'active' || body.clientStatus === 'inactive') {
         client.clientStatus = body.clientStatus;
       }
@@ -3018,8 +3401,29 @@ async function startServer() {
           client.lastBirthdayGreetingYear = undefined;
         }
       }
+      let avatarUpdatedByTrainer = false;
+      if (body.avatarUrl !== undefined) {
+        const cleanAvatar = sanitizeAvatarUrl(body.avatarUrl);
+        if (cleanAvatar === '') {
+          client.avatarUrl = undefined;
+          avatarUpdatedByTrainer = true;
+        } else if (cleanAvatar) {
+          client.avatarUrl = cleanAvatar;
+          avatarUpdatedByTrainer = true;
+        } else if (typeof body.avatarUrl === 'string' && body.avatarUrl.trim()) {
+          return res.status(400).json({ error: 'Некорректный формат фото профиля' });
+        }
+        const linkedUser = client.userId ? db.users.find((u) => u.id === client.userId) : undefined;
+        if (linkedUser) {
+          linkedUser.avatarUrl = client.avatarUrl;
+          broadcast('user:updated', stripPassword(linkedUser));
+        }
+      }
       saveDb(db);
       const redacted = redactClientForTrainer(client);
+      if (avatarUpdatedByTrainer) {
+        broadcast('client:updated', client);
+      }
       broadcast('client:status-updated', {
         id: client.id,
         clientStatus: client.clientStatus || 'active',
@@ -3042,6 +3446,15 @@ async function startServer() {
     if (typeof body.goal === 'string') client.goal = body.goal.trim();
     if (typeof body.contraindications === 'string') {
       client.contraindications = body.contraindications.trim();
+    }
+    if (body.anamnesis !== undefined) {
+      const sanitizedAnamnesis = sanitizeAnamnesisInput(body.anamnesis, currentUser.name);
+      if (sanitizedAnamnesis) {
+        client.anamnesis = {
+          ...(client.anamnesis || {}),
+          ...sanitizedAnamnesis,
+        };
+      }
     }
     if (body.clientStatus === 'active' || body.clientStatus === 'inactive') {
       client.clientStatus = body.clientStatus;
@@ -3074,6 +3487,16 @@ async function startServer() {
         client.lastBirthdayGreetingYear = undefined;
       }
     }
+    if (body.avatarUrl !== undefined) {
+      const cleanAvatar = sanitizeAvatarUrl(body.avatarUrl);
+      if (cleanAvatar === '') {
+        client.avatarUrl = undefined;
+      } else if (cleanAvatar) {
+        client.avatarUrl = cleanAvatar;
+      } else if (typeof body.avatarUrl === 'string' && body.avatarUrl.trim()) {
+        return res.status(400).json({ error: 'Некорректный формат фото профиля' });
+      }
+    }
 
     const linkedUser = client.userId ? db.users.find((u) => u.id === client.userId) : undefined;
     if (linkedUser) {
@@ -3086,6 +3509,9 @@ async function startServer() {
       }
       linkedUser.telegramHandle = client.telegram;
       linkedUser.studioId = client.studioId;
+      if (body.avatarUrl !== undefined) {
+        linkedUser.avatarUrl = client.avatarUrl;
+      }
     }
 
     saveDb(db);
@@ -3462,6 +3888,214 @@ async function startServer() {
     res.json(note);
   });
 
+  // Client Anamnesis Medical Files (MRI scans, doctor conclusions, X-rays, analyses)
+  app.post(
+    '/api/clients/:id/anamnesis-files',
+    requireAuth(['owner', 'admin', 'trainer', 'client']),
+    (req, res) => {
+      const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+      const db = getDb();
+      const client = db.clients.find((c) => c.id === req.params.id);
+      if (!client) return res.status(404).json({ error: 'Клиент не найден' });
+
+      if (currentUser.role === 'client') {
+        if (client.userId !== currentUser.id) {
+          return res.status(403).json({ error: 'Можно загружать документы только в свой профиль' });
+        }
+      } else if (currentUser.role === 'trainer') {
+        const allowed = getTrainerAssignedClientIds(db, currentUser.id, currentUser.name);
+        if (!allowed.has(client.id)) {
+          return res.status(403).json({ error: 'Нет доступа к карточке этого клиента' });
+        }
+      }
+
+      const body = (req.body || {}) as {
+        fileName?: string;
+        mimeType?: string;
+        dataBase64?: string;
+        category?: ClientMedicalFileCategory;
+        title?: string;
+        documentDate?: string;
+        notes?: string;
+      };
+
+      const rawName = path.basename(String(body.fileName || '').trim()).slice(0, 180);
+      if (!rawName) {
+        return res.status(400).json({ error: 'Укажите имя загружаемого файла' });
+      }
+      const ext = path.extname(rawName).toLowerCase();
+      if (!ALLOWED_ANAMNESIS_EXTS.has(ext)) {
+        return res.status(400).json({
+          error:
+            'Неподдерживаемый формат файла. Допустимы: изображения (JPG, PNG, WEBP), PDF, DOC/DOCX, TXT и DICOM (.dcm).',
+        });
+      }
+
+      const rawData = String(body.dataBase64 || '').trim();
+      if (!rawData) {
+        return res.status(400).json({ error: 'Содержимое файла отсутствует' });
+      }
+      const base64Body = rawData.includes(',') ? rawData.slice(rawData.indexOf(',') + 1) : rawData;
+      let fileBuffer: Buffer;
+      try {
+        fileBuffer = Buffer.from(base64Body, 'base64');
+      } catch {
+        return res.status(400).json({ error: 'Некорректное содержимое файла' });
+      }
+      if (!fileBuffer.length) {
+        return res.status(400).json({ error: 'Файл пустой' });
+      }
+      if (fileBuffer.length > MAX_ANAMNESIS_FILE_BYTES) {
+        return res.status(400).json({
+          error: 'Размер файла превышает 12 МБ. Сожмите изображение или PDF и повторите загрузку.',
+        });
+      }
+
+      const fileId = uid('medf');
+      const safeClientDirName = client.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const storedFileName = `${fileId}${ext}`;
+      const clientDir = path.join(CLIENT_FILES_DIR, safeClientDirName);
+      fs.mkdirSync(clientDir, { recursive: true });
+      fs.writeFileSync(path.join(clientDir, storedFileName), fileBuffer);
+
+      const category: ClientMedicalFileCategory =
+        body.category && ALLOWED_ANAMNESIS_CATEGORIES.has(body.category)
+          ? body.category
+          : 'other';
+
+      const mimeType =
+        typeof body.mimeType === 'string' && body.mimeType.trim()
+          ? body.mimeType.trim().slice(0, 120)
+          : ext === '.pdf'
+          ? 'application/pdf'
+          : ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : 'application/octet-stream';
+
+      const fileRecord: ClientAnamnesisFile = {
+        id: fileId,
+        fileName: rawName,
+        mimeType,
+        sizeBytes: fileBuffer.length,
+        category,
+        title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 160) : rawName,
+        documentDate:
+          typeof body.documentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.documentDate)
+            ? body.documentDate
+            : undefined,
+        notes: typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim().slice(0, 500) : undefined,
+        storedFileName,
+        uploadedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        uploadedByName: currentUser.name,
+        uploadedByRole: currentUser.role,
+      };
+
+      if (!Array.isArray(client.anamnesisFiles)) {
+        client.anamnesisFiles = [];
+      }
+      client.anamnesisFiles.unshift(fileRecord);
+      saveDb(db);
+
+      const responseClient = currentUser.role === 'trainer' ? redactClientForTrainer(client) : client;
+      broadcast('client:updated', client);
+      res.json({ file: fileRecord, client: responseClient });
+    }
+  );
+
+  app.get(
+    '/api/clients/:id/anamnesis-files/:fileId',
+    requireAuth(['owner', 'admin', 'trainer', 'client']),
+    (req, res) => {
+      const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+      const db = getDb();
+      const client = db.clients.find((c) => c.id === req.params.id);
+      if (!client) return res.status(404).json({ error: 'Клиент не найден' });
+
+      if (currentUser.role === 'client') {
+        if (client.userId !== currentUser.id) {
+          return res.status(403).json({ error: 'Нет доступа к файлам другого клиента' });
+        }
+      } else if (currentUser.role === 'trainer') {
+        const allowed = getTrainerAssignedClientIds(db, currentUser.id, currentUser.name);
+        if (!allowed.has(client.id)) {
+          return res.status(403).json({ error: 'Нет доступа к карточке этого клиента' });
+        }
+      }
+
+      const fileRecord = (client.anamnesisFiles || []).find((f) => f.id === req.params.fileId);
+      if (!fileRecord) return res.status(404).json({ error: 'Файл не найден' });
+
+      const safeClientDirName = client.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const filePath = path.join(
+        CLIENT_FILES_DIR,
+        safeClientDirName,
+        path.basename(fileRecord.storedFileName)
+      );
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'Файл отсутствует на сервере' });
+      }
+
+      const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+      res.setHeader('Content-Type', fileRecord.mimeType || 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `${disposition}; filename*=UTF-8''${encodeURIComponent(fileRecord.fileName)}`
+      );
+      res.sendFile(filePath);
+    }
+  );
+
+  app.delete(
+    '/api/clients/:id/anamnesis-files/:fileId',
+    requireAuth(['owner', 'admin', 'trainer', 'client']),
+    (req, res) => {
+      const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
+      const db = getDb();
+      const client = db.clients.find((c) => c.id === req.params.id);
+      if (!client) return res.status(404).json({ error: 'Клиент не найден' });
+
+      if (currentUser.role === 'client') {
+        if (client.userId !== currentUser.id) {
+          return res.status(403).json({ error: 'Нет доступа к файлам другого клиента' });
+        }
+      } else if (currentUser.role === 'trainer') {
+        const allowed = getTrainerAssignedClientIds(db, currentUser.id, currentUser.name);
+        if (!allowed.has(client.id)) {
+          return res.status(403).json({ error: 'Нет доступа к карточке этого клиента' });
+        }
+      }
+
+      if (!Array.isArray(client.anamnesisFiles)) client.anamnesisFiles = [];
+      const target = client.anamnesisFiles.find((f) => f.id === req.params.fileId);
+      if (!target) return res.status(404).json({ error: 'Файл не найден' });
+
+      const safeClientDirName = client.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const filePath = path.join(
+        CLIENT_FILES_DIR,
+        safeClientDirName,
+        path.basename(target.storedFileName)
+      );
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // Ignore disk unlink errors if already gone
+      }
+
+      client.anamnesisFiles = client.anamnesisFiles.filter((f) => f.id !== req.params.fileId);
+      saveDb(db);
+      broadcast('client:updated', client);
+      res.json({
+        ok: true,
+        id: req.params.fileId,
+        client: currentUser.role === 'trainer' ? redactClientForTrainer(client) : client,
+      });
+    }
+  );
+
   // Posture Laser Level & Photo Angle Assessments (Before / After Correction)
   app.post('/api/clients/:id/posture-assessments', requireAuth(['owner', 'admin', 'trainer']), (req, res) => {
     const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
@@ -3605,7 +4239,14 @@ async function startServer() {
       protocol?: NativeBluetoothProtocol;
       baudRate?: number;
     };
-    const validTypes: EquipmentType[] = ['esp32_limbs', 'myoblue_emg', 'wahoo_tickr', 'xiaomi_scale', 'bp_b05'];
+    const validTypes: EquipmentType[] = [
+      'esp32_limbs',
+      'myoblue_emg',
+      'wahoo_tickr',
+      'xiaomi_scale',
+      'bp_b05',
+      'winch_controller',
+    ];
     if (!body.type || !validTypes.includes(body.type)) {
       return res.status(400).json({ error: 'Укажите корректный тип датчика (type).' });
     }
@@ -3777,7 +4418,8 @@ async function startServer() {
       body.source === 'native_bluetooth' ||
       body.source === 'websocket_bridge' ||
       body.source === 'web_serial' ||
-      body.source === 'web_bluetooth'
+      body.source === 'web_bluetooth' ||
+      body.source === 'virtual_test'
         ? body.source
         : 'http_bridge';
 
@@ -3801,11 +4443,25 @@ async function startServer() {
       dia: typeof body.dia === 'number' ? body.dia : undefined,
       map: typeof body.map === 'number' ? body.map : undefined,
       pulse: typeof body.pulse === 'number' ? body.pulse : undefined,
+      winchState: body.winchState,
+      winchTensionKg: typeof body.winchTensionKg === 'number' ? body.winchTensionKg : undefined,
+      winchSpeedPct: typeof body.winchSpeedPct === 'number' ? body.winchSpeedPct : undefined,
+      winchMotorHz: typeof body.winchMotorHz === 'number' ? body.winchMotorHz : undefined,
+      winchRopeTravelCm: typeof body.winchRopeTravelCm === 'number' ? body.winchRopeTravelCm : undefined,
+      winchTargetKg: typeof body.winchTargetKg === 'number' ? body.winchTargetKg : undefined,
+      winchMaxKg: typeof body.winchMaxKg === 'number' ? body.winchMaxKg : undefined,
     };
 
     dev.connected = true;
     dev.streaming = true;
-    dev.connectionMode = sourceMode === 'native_bluetooth' ? 'native_bluetooth' : 'websocket_bridge';
+    dev.connectionMode =
+      sourceMode === 'native_bluetooth'
+        ? 'native_bluetooth'
+        : sourceMode === 'web_serial'
+        ? 'web_serial'
+        : sourceMode === 'virtual_test'
+        ? 'virtual_test'
+        : 'websocket_bridge';
     dev.lastError = '';
     dev.lastSyncAt = packet.timestamp;
     if (typeof packet.batteryPct === 'number') dev.batteryPct = packet.batteryPct;
@@ -3821,6 +4477,8 @@ async function startServer() {
       dev.lastReadingText = `${packet.weightKg.toFixed(1)} кг${packet.impedanceOhm ? ` · BIA ${packet.impedanceOhm} Ω` : ''}`;
     } else if (dev.type === 'bp_b05' && packet.sys && packet.dia) {
       dev.lastReadingText = `${packet.sys}/${packet.dia} мм рт. ст.${packet.pulse ? ` · ${packet.pulse} уд/мин` : ''}`;
+    } else if (dev.type === 'winch_controller') {
+      dev.lastReadingText = `220В ПЧ [${packet.winchState || 'IDLE'}] · ${(packet.winchTensionKg ?? 0).toFixed(1)} кг · ${(packet.winchMotorHz ?? 0).toFixed(1)} Гц`;
     }
 
     saveDb(db);
@@ -4131,6 +4789,7 @@ async function startServer() {
       if (csub && csub.remainingSessions > 0) {
         csub.remainingSessions -= 1;
         if (csub.remainingSessions === 0) csub.status = 'used';
+        broadcast('client-subscription:updated', csub);
         db.subscriptionUsages.unshift({
           id: uid('su'),
           clientSubscriptionId: csub.id,

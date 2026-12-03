@@ -11,28 +11,52 @@ export interface StyleThemeOption {
 
 export const STYLE_THEME_OPTIONS: StyleThemeOption[] = [
   {
-    id: 'slavic',
-    name: 'Славянский',
-    subtitle: 'Тёплый лён, киноварь, янтарь и лесной изумруд',
-    fontLabel: 'Шрифты: Cormorant Infant + PT Sans',
-    fontDisplayPreview: "'Cormorant Infant', Georgia, serif",
-    swatches: ['#FAF5EA', '#B32B24', '#C98A1C', '#26644E'],
+    id: 'apple_liquid_glass',
+    name: 'Liquid Glass (Apple)',
+    subtitle: 'Полупрозрачное стекло, зеркальные блики и глубина Apple iOS',
+    fontLabel: 'Шрифты: Plus Jakarta Sans + JetBrains Mono',
+    fontDisplayPreview: "'Plus Jakarta Sans', sans-serif",
+    swatches: ['#EEF3F9', '#0071E3', '#5E5CE6', '#34C759'],
   },
   {
-    id: 'japanese',
-    name: 'Японский классический',
-    subtitle: 'Бумага васи, киноварь тории, матча и суми-э',
-    fontLabel: 'Шрифты: Playfair Display + Manrope',
-    fontDisplayPreview: "'Playfair Display', Georgia, serif",
-    swatches: ['#F7F2E7', '#C73A2B', '#B28728', '#3F6D52'],
+    id: 'apple_site',
+    name: 'В стиле сайта Apple',
+    subtitle: 'Чистая галерея Купертино, титан, контраст и фокус на продукте',
+    fontLabel: 'Шрифты: Outfit + Manrope',
+    fontDisplayPreview: "'Outfit', sans-serif",
+    swatches: ['#F5F5F7', '#1D1D1F', '#0071E3', '#86868B'],
   },
   {
-    id: 'viking',
-    name: 'Стиль Викинг',
-    subtitle: 'Скандинавский камень, кованая бронза и фьорд',
-    fontLabel: 'Шрифты: Oswald + Rubik',
-    fontDisplayPreview: "'Oswald', sans-serif",
-    swatches: ['#F1F4F7', '#B86A19', '#1B6472', '#9E342C'],
+    id: 'gta_vi',
+    name: 'Стиль GTA VI',
+    subtitle: 'Закат Вайс-Сити, неоновое фламинго, терракота и бирюза',
+    fontLabel: 'Шрифты: Barlow Condensed + Rubik',
+    fontDisplayPreview: "'Barlow Condensed', sans-serif",
+    swatches: ['#180D24', '#FF4D94', '#FF7B3B', '#2DD4BF'],
+  },
+  {
+    id: 'hyperminimal',
+    name: 'Гиперминимализм',
+    subtitle: 'Швейцарская сетка 1px, строгий монохром и хирургический акцент',
+    fontLabel: 'Шрифты: DM Sans + IBM Plex Mono',
+    fontDisplayPreview: "'DM Sans', sans-serif",
+    swatches: ['#FFFFFF', '#0A0A0A', '#E5E5E5', '#DC2626'],
+  },
+  {
+    id: 'digital_folklore',
+    name: 'Digital Folklore',
+    subtitle: 'Тёплый крафт, пиксельный стежок, электрик-кобальт и дикий мох',
+    fontLabel: 'Шрифты: Syne + Manrope + Space Mono',
+    fontDisplayPreview: "'Syne', sans-serif",
+    swatches: ['#F5F2EB', '#254EDB', '#16805C', '#D9482B'],
+  },
+  {
+    id: 'visual_tofu',
+    name: 'Стиль «Visual Tofu»',
+    subtitle: 'Тактильный матовый минимализм, шёлк тофу, шалфей и тёплый камень',
+    fontLabel: 'Шрифты: Plus Jakarta Sans + Manrope',
+    fontDisplayPreview: "'Plus Jakarta Sans', sans-serif",
+    swatches: ['#F8F6F2', '#ECE8DF', '#4A7C59', '#8C7A6B'],
   },
   {
     id: 'modern',
@@ -54,17 +78,119 @@ export const STYLE_STORAGE_KEY = 'atlant_style_theme';
 export const THEME_STORAGE_KEY = 'atlant_theme';
 export const BG_IMAGE_STORAGE_KEY = 'atlant_bg_image';
 export const BG_OPACITY_STORAGE_KEY = 'atlant_bg_opacity';
+export const BLOCK_OPACITY_STORAGE_KEY = 'atlant_block_opacity';
+export const BLOCK_GLARE_STORAGE_KEY = 'atlant_block_glare';
+export const MIN_BLOCK_OPACITY = 0.12;
+export const MAX_BLOCK_OPACITY = 1;
+
+export interface BlockAppearanceSettings {
+  blockOpacity: number;
+  isCustomOpacity: boolean;
+  blockGlare: boolean;
+  isCustomGlare: boolean;
+}
+
+export function getDefaultBlockOpacity(styleTheme: StudioStyleTheme): number {
+  return styleTheme === 'apple_liquid_glass' ? 0.38 : 1;
+}
+
+export function getDefaultBlockGlare(styleTheme: StudioStyleTheme): boolean {
+  return styleTheme === 'apple_liquid_glass';
+}
+
+export function clampBlockOpacity(value: unknown, fallback = 0.38): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Number(Math.min(MAX_BLOCK_OPACITY, Math.max(MIN_BLOCK_OPACITY, num)).toFixed(2));
+}
+
+export function getInitialBlockAppearance(styleTheme: StudioStyleTheme): BlockAppearanceSettings {
+  let blockOpacity = getDefaultBlockOpacity(styleTheme);
+  let isCustomOpacity = false;
+  let blockGlare = getDefaultBlockGlare(styleTheme);
+  let isCustomGlare = false;
+
+  try {
+    const savedOp = localStorage.getItem(BLOCK_OPACITY_STORAGE_KEY);
+    if (savedOp !== null) {
+      const parsed = Number(savedOp);
+      if (Number.isFinite(parsed)) {
+        blockOpacity = clampBlockOpacity(parsed, blockOpacity);
+        isCustomOpacity = true;
+      }
+    }
+    const savedGlare = localStorage.getItem(BLOCK_GLARE_STORAGE_KEY);
+    if (savedGlare === '1' || savedGlare === '0') {
+      blockGlare = savedGlare === '1';
+      isCustomGlare = true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return { blockOpacity, isCustomOpacity, blockGlare, isCustomGlare };
+}
+
+export function applyBlockAppearanceToDom(
+  settings: BlockAppearanceSettings,
+  styleTheme: StudioStyleTheme
+): void {
+  const root = document.documentElement;
+  const clampedOpacity = clampBlockOpacity(
+    settings.blockOpacity,
+    getDefaultBlockOpacity(styleTheme)
+  );
+  const hasTransparency = styleTheme === 'apple_liquid_glass' || clampedOpacity < 0.995;
+
+  root.style.setProperty('--st-block-opacity', String(clampedOpacity));
+  if (hasTransparency && styleTheme !== 'apple_liquid_glass') {
+    root.setAttribute('data-transparent-blocks', 'true');
+  } else {
+    root.removeAttribute('data-transparent-blocks');
+  }
+
+  if (settings.blockGlare) {
+    root.setAttribute('data-block-glare', 'true');
+  } else {
+    root.removeAttribute('data-block-glare');
+  }
+
+  try {
+    if (settings.isCustomOpacity) {
+      localStorage.setItem(BLOCK_OPACITY_STORAGE_KEY, String(clampedOpacity));
+    } else {
+      localStorage.removeItem(BLOCK_OPACITY_STORAGE_KEY);
+    }
+    if (settings.isCustomGlare) {
+      localStorage.setItem(BLOCK_GLARE_STORAGE_KEY, settings.blockGlare ? '1' : '0');
+    } else {
+      localStorage.removeItem(BLOCK_GLARE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const VALID_STYLE_THEMES = new Set<StudioStyleTheme>([
+  'apple_liquid_glass',
+  'apple_site',
+  'gta_vi',
+  'hyperminimal',
+  'digital_folklore',
+  'visual_tofu',
+  'modern',
+]);
 
 export function getInitialStyleTheme(): StudioStyleTheme {
   try {
-    const saved = localStorage.getItem(STYLE_STORAGE_KEY);
-    if (saved === 'slavic' || saved === 'japanese' || saved === 'viking' || saved === 'modern') {
+    const saved = localStorage.getItem(STYLE_STORAGE_KEY) as StudioStyleTheme | null;
+    if (saved && VALID_STYLE_THEMES.has(saved)) {
       return saved;
     }
   } catch {
     // ignore storage errors
   }
-  return 'slavic';
+  return 'apple_liquid_glass';
 }
 
 export function applyStyleThemeToDom(styleTheme: StudioStyleTheme, colorMode: 'light' | 'dark'): void {

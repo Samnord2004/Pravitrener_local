@@ -35,6 +35,7 @@ export interface UserAccount {
   lastLoginAt?: string;
   telegramHandle: string;
   avatarInitials: string;
+  avatarUrl?: string;
   active: boolean;
   ownerApproved?: boolean;
   ownerApprovedAt?: string;
@@ -234,6 +235,33 @@ export interface PromoCode {
   usageCount: number;
 }
 
+export type CertificateFontFamily =
+  | 'playfair'
+  | 'cormorant'
+  | 'manrope'
+  | 'oswald'
+  | 'exo2'
+  | 'jetbrains';
+
+export type CertificateTextLayout =
+  | 'center'
+  | 'top_left'
+  | 'bottom_left'
+  | 'split_edges'
+  | 'bottom_banner';
+
+export type CertificateTextTone = 'light' | 'dark';
+
+export interface CertificateDesignConfig {
+  imageUrl?: string;
+  fontFamily: CertificateFontFamily;
+  textLayout: CertificateTextLayout;
+  textTone: CertificateTextTone;
+  accentColor?: string;
+  overlayOpacity?: number; // 0..85
+  subtitleText?: string;
+}
+
 export interface SubscriptionPlan {
   id: string;
   name: string;
@@ -243,6 +271,7 @@ export interface SubscriptionPlan {
   validityDays: number;
   description: string;
   active: boolean;
+  certificateDesign?: CertificateDesignConfig;
 }
 
 export interface ClientSubscription {
@@ -258,8 +287,16 @@ export interface ClientSubscription {
   purchasedAt: string;
   expiresAt: string;
   studioId: string;
-  status: 'active' | 'used' | 'expired' | 'archived';
+  status: 'pending' | 'active' | 'used' | 'expired' | 'archived';
   archivedAt?: string;
+  priceRub?: number;
+  purchasedByClient?: boolean;
+  requestNote?: string;
+  activatedAt?: string;
+  activatedBy?: string;
+  recipientName?: string;
+  giftMessage?: string;
+  certificateDesign?: CertificateDesignConfig;
 }
 
 export interface SubscriptionUsage {
@@ -502,10 +539,42 @@ export interface ClientHandoverRecord {
   transferredBookingsCount?: number;
 }
 
+export type ClientMedicalFileCategory =
+  | 'doctor_conclusion'
+  | 'mri_scan'
+  | 'xray'
+  | 'ultrasound'
+  | 'analysis'
+  | 'other';
+
+export interface ClientAnamnesisFile {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  category: ClientMedicalFileCategory;
+  title?: string;
+  documentDate?: string;
+  notes?: string;
+  storedFileName: string;
+  uploadedAt: string;
+  uploadedByName: string;
+  uploadedByRole?: UserRole;
+}
+
+export interface ClientAnamnesis {
+  complaints?: string;
+  medicalHistory?: string;
+  doctorRecommendations?: string;
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
 export interface ClientProfile {
   id: string;
   userId?: string;
   name: string;
+  avatarUrl?: string;
   gender: 'male' | 'female';
   clientStatus?: ClientActivityStatus;
   phone: string;
@@ -528,6 +597,8 @@ export interface ClientProfile {
   lastBirthdayGreetingYear?: number;
   goal: string;
   contraindications: string;
+  anamnesis?: ClientAnamnesis;
+  anamnesisFiles?: ClientAnamnesisFile[];
   anthropometry: AnthropometryRecord[];
   postureAssessments?: PostureAssessmentRecord[];
   notes: ClientProgressNote[];
@@ -560,7 +631,13 @@ export interface Booking {
   createdByUserId?: string;
 }
 
-export type EquipmentType = 'xiaomi_scale' | 'wahoo_tickr' | 'myoblue_emg' | 'esp32_limbs' | 'bp_b05';
+export type EquipmentType =
+  | 'xiaomi_scale'
+  | 'wahoo_tickr'
+  | 'myoblue_emg'
+  | 'esp32_limbs'
+  | 'bp_b05'
+  | 'winch_controller';
 
 export interface ScaleCalibrationConfig {
   tareOffsetKg: number;
@@ -576,7 +653,30 @@ export type HardwareTransportMode =
   | 'native_bluetooth'
   | 'web_serial'
   | 'websocket_bridge'
+  | 'virtual_test'
   | 'disconnected';
+
+export type WinchDriveState =
+  | 'IDLE'
+  | 'UP'
+  | 'DOWN'
+  | 'HOLD'
+  | 'LOCKED_WEIGHT'
+  | 'FAST_DOWN'
+  | 'ESTOP';
+
+export interface WinchControllerConfig {
+  testMode: boolean;
+  voltage: 220;
+  baudRate: number;
+  comPortHint?: string;
+  defaultMaxKg: number;
+  defaultSpeedPct: number;
+  rampRateKgPerSec: number;
+  autoLock: boolean;
+  autoHold: boolean;
+  hardwareSafetyCutoutKg: number;
+}
 
 export type NativeBluetoothProtocol = 'auto' | 'gatt' | 'spp';
 
@@ -616,7 +716,12 @@ export interface MyoBlueGuiConfig {
 }
 
 export interface HardwareDeviceConfig {
-  transport: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge';
+  transport:
+    | 'web_bluetooth'
+    | 'native_bluetooth'
+    | 'web_serial'
+    | 'websocket_bridge'
+    | 'virtual_test';
   deviceNameFilter?: string;
   nativeAddress?: string;
   nativeProtocol?: NativeBluetoothProtocol;
@@ -628,6 +733,7 @@ export interface HardwareDeviceConfig {
   myoblueConfig?: Partial<MyoBlueGuiConfig>;
   esp32ZeroOffsets?: { lh: number; rh: number; lf: number; rf: number };
   esp32ScaleFactors?: { lh: number; rh: number; lf: number; rf: number };
+  winchConfig?: Partial<WinchControllerConfig>;
   lastDeviceName?: string;
 }
 
@@ -638,7 +744,8 @@ export interface LiveHardwarePacket {
     | 'native_bluetooth'
     | 'web_serial'
     | 'websocket_bridge'
-    | 'http_bridge';
+    | 'http_bridge'
+    | 'virtual_test';
   timestamp: string;
   batteryPct?: number;
   deviceName?: string;
@@ -667,6 +774,14 @@ export interface LiveHardwarePacket {
   dia?: number;
   map?: number;
   pulse?: number;
+  // 220V Wired / Virtual Winch Controller
+  winchState?: WinchDriveState;
+  winchTensionKg?: number;
+  winchSpeedPct?: number;
+  winchMotorHz?: number;
+  winchRopeTravelCm?: number;
+  winchTargetKg?: number;
+  winchMaxKg?: number;
 }
 
 export interface EquipmentDevice {
@@ -815,7 +930,14 @@ export interface NotificationLog {
   sentAt: string;
 }
 
-export type StudioStyleTheme = 'slavic' | 'japanese' | 'viking' | 'modern';
+export type StudioStyleTheme =
+  | 'apple_liquid_glass'
+  | 'apple_site'
+  | 'gta_vi'
+  | 'hyperminimal'
+  | 'digital_folklore'
+  | 'visual_tofu'
+  | 'modern';
 
 export interface EmailSmtpConfig {
   enabled: boolean;

@@ -78,11 +78,13 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { ExercisesLibraryView } from './ExercisesLibraryView';
 import { PostureComparisonSection } from './PostureComparisonSection';
 import { TrainerAvatar, TrainerProfileEditorForm } from './TrainerProfileCard';
+import { ClientAvatar } from './ClientAvatar';
 import { DifficultyStars } from './DifficultyStars';
 import { LegalAgreementsModal, LegalAgreementsPanel } from './LegalAgreementsModal';
 import { SessionComparisonModal } from './SessionComparisonModal';
 import { SessionReportModal } from './SessionReportModal';
 import { ClientTransferModal, type ClientTransferResult } from './ClientTransferModal';
+import { ClientAnamnesisSection } from './ClientAnamnesisSection';
 import { NativeBluetoothModal } from './NativeBluetoothModal';
 import {
   computeProgramDifficulty,
@@ -1541,23 +1543,28 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                           : 'st-border st-surface hover:opacity-90'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm truncate">{cl.name}</span>
-                        <span
-                          className={`text-[10px] font-medium shrink-0 ${
-                            cl.clientStatus === 'inactive'
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
-                          {cl.clientStatus === 'inactive' ? 'Не ходит' : 'Активный'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] st-muted mt-0.5 truncate">
-                        {cl.goal} · {cl.totalSessions} сес.
+                      <div className="flex items-center gap-2.5">
+                        <ClientAvatar name={cl.name} avatarUrl={cl.avatarUrl} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-sm truncate">{cl.name}</span>
+                            <span
+                              className={`text-[10px] font-medium shrink-0 ${
+                                cl.clientStatus === 'inactive'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {cl.clientStatus === 'inactive' ? 'Не ходит' : 'Активный'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] st-muted mt-0.5 truncate">
+                            {cl.goal} · {cl.totalSessions} сес.
+                          </div>
+                        </div>
                       </div>
                       {latestAnthro && (
-                        <div className="text-[10px] font-mono st-muted mt-1">
+                        <div className="text-[10px] font-mono st-muted mt-1.5">
                           {latestAnthro.heightBeforeCm > 0
                             ? `Рост ${latestAnthro.heightBeforeCm.toFixed(1)} см · `
                             : ''}
@@ -1581,7 +1588,12 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                 <>
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b st-border pb-4">
                     <div>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <ClientAvatar
+                          name={selectedClient.name}
+                          avatarUrl={selectedClient.avatarUrl}
+                          size="md"
+                        />
                         <h3 className="font-display text-xl font-bold">
                           {selectedClient.name}
                         </h3>
@@ -1616,9 +1628,6 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs st-muted mt-1.5">
-                        Цель: <span className="font-medium">{selectedClient.goal}</span>
-                      </p>
                       <div
                         className="mt-2.5 flex flex-wrap items-center gap-2 select-none"
                         {...blockCopyProps}
@@ -1753,15 +1762,12 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                     </div>
                   )}
 
-                  {/* Contraindications */}
-                  <div className="p-3 rounded-lg bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/50 text-xs">
-                    <span className="font-semibold text-rose-700 dark:text-rose-300">
-                      Противопоказания и ограничения:{' '}
-                    </span>
-                    <span className="text-rose-950 dark:text-rose-100">
-                      {selectedClient.contraindications || 'Нет данных'}
-                    </span>
-                  </div>
+                  {/* Anamnesis & Client Medical Attachments */}
+                  <ClientAnamnesisSection
+                    client={selectedClient}
+                    editable
+                    onClientUpdated={onClientUpdated}
+                  />
 
                   {/* Anthropometry Summary */}
                   {(() => {
@@ -2298,16 +2304,21 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                         : 'st-border st-surface hover:opacity-90'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-xs truncate">{client.name}</span>
-                      {unread > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold st-accent-bg shrink-0">
-                          +{unread}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] st-muted mt-0.5 truncate">
-                      {lastMsg ? `${lastMsg.senderName}: ${lastMsg.text}` : client.goal}
+                    <div className="flex items-center gap-2.5">
+                      <ClientAvatar name={client.name} avatarUrl={client.avatarUrl} size="xs" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-xs truncate">{client.name}</span>
+                          {unread > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold st-accent-bg shrink-0">
+                              +{unread}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] st-muted mt-0.5 truncate">
+                          {lastMsg ? `${lastMsg.senderName}: ${lastMsg.text}` : client.goal}
+                        </div>
+                      </div>
                     </div>
                   </button>
                 );

@@ -23,6 +23,11 @@ import {
   Scale,
   GitCompare,
   FileText,
+  Gift,
+  ShoppingBag,
+  Eye,
+  ImagePlus,
+  Trash2,
 } from 'lucide-react';
 import type {
   Booking,
@@ -33,11 +38,13 @@ import type {
   MessengerMessage,
   MethodologyProgramBlock,
   NotificationLog,
+  PromoCode,
   RatingReview,
   ReviewTargetType,
   ServiceCategory,
   ServiceItem,
   Studio,
+  SubscriptionPlan,
   TrainerBlogPost,
   TrainingSessionRecord,
   UserAccount,
@@ -56,7 +63,8 @@ import {
   inferServiceCategory,
 } from '../utils/serviceCategories';
 import { getRatingStats } from '../utils/reviews';
-import { formatExperienceYears } from '../utils/trainerProfile';
+import { compressImageFile, formatExperienceYears } from '../utils/trainerProfile';
+import { ClientAvatar } from './ClientAvatar';
 import { RatingBadge, StarRatingInput } from './RatingStars';
 import { PWAInstallButton } from './PWAInstallButton';
 import { MiScale2Breakdown } from './MiScale2Breakdown';
@@ -65,6 +73,8 @@ import { BrandAboutSection, StudioSocialButtons } from './StudioSocialButtons';
 import { LegalAgreementsModal, LegalAgreementsPanel } from './LegalAgreementsModal';
 import { SessionComparisonModal } from './SessionComparisonModal';
 import { SessionReportModal } from './SessionReportModal';
+import { GiftCertificateCard } from './GiftCertificateCard';
+import { getSubscriptionStatusInfo } from '../utils/certificateDesign';
 import {
   TrainerAvatar,
   TrainerProfileDetailModal,
@@ -77,6 +87,8 @@ interface ClientPortalProps {
   studios: Studio[];
   trainers: UserAccount[];
   services: ServiceItem[];
+  subscriptionPlans?: SubscriptionPlan[];
+  promos?: PromoCode[];
   client: ClientProfile | undefined;
   bookings: Booking[];
   sessions: TrainingSessionRecord[];
@@ -87,6 +99,7 @@ interface ClientPortalProps {
   reviews?: RatingReview[];
   brandAbout?: BrandAboutInfo;
   onBookingCreated: (b: Booking) => void;
+  onSubscriptionPurchased?: (sub: ClientSubscription) => void;
   onMessengerMessageAdded: (m: MessengerMessage) => void;
   onReviewSaved?: (rev: RatingReview) => void;
   onCurrentUserUpdated?: (u: UserAccount) => void;
@@ -99,6 +112,8 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
   studios,
   trainers,
   services,
+  subscriptionPlans = [],
+  promos = [],
   client,
   bookings,
   sessions,
@@ -109,13 +124,14 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
   reviews = [],
   brandAbout,
   onBookingCreated,
+  onSubscriptionPurchased,
   onMessengerMessageAdded,
   onReviewSaved,
   onCurrentUserUpdated,
   onClientUpdated,
   onLegalAccepted,
 }) => {
-  const [tab, setTab] = useState<'home' | 'studios' | 'book' | 'progress' | 'about' | 'alerts'>('home');
+  const [tab, setTab] = useState<'home' | 'passes' | 'studios' | 'book' | 'progress' | 'about' | 'alerts'>('home');
   const [showLegalModal, setShowLegalModal] = useState(false);
   const effectiveBrandAbout = brandAbout || DEFAULT_BRAND_ABOUT;
   const [selectedMethodologyBlockId, setSelectedMethodologyBlockId] = useState<string>('');
@@ -195,11 +211,27 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
   const [pBirthDate, setPBirthDate] = useState('');
   const [pGoal, setPGoal] = useState('');
   const [pContra, setPContra] = useState('');
+  const [pAvatarUrl, setPAvatarUrl] = useState('');
+  const [pAvatarBusy, setPAvatarBusy] = useState(false);
+  const [topAvatarBusy, setTopAvatarBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileErr, setProfileErr] = useState('');
   const [detailTrainer, setDetailTrainer] = useState<TrainerPublicUser | null>(null);
   const [showCompareSessions, setShowCompareSessions] = useState(false);
   const [reportModalSession, setReportModalSession] = useState<TrainingSessionRecord | null>(null);
+
+  // Shop / Request Subscriptions & Certificates
+  const [shopFilter, setShopFilter] = useState<'all' | 'subscription' | 'certificate'>('all');
+  const [checkoutPlan, setCheckoutPlan] = useState<SubscriptionPlan | null>(null);
+  const [checkoutStudioId, setCheckoutStudioId] = useState('');
+  const [checkoutPromoCode, setCheckoutPromoCode] = useState('');
+  const [checkoutRecipientName, setCheckoutRecipientName] = useState('');
+  const [checkoutGiftMessage, setCheckoutGiftMessage] = useState('');
+  const [checkoutRequestNote, setCheckoutRequestNote] = useState('');
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [purchaseSuccess, setPurchaseSuccess] = useState('');
+  const [previewCertSub, setPreviewCertSub] = useState<ClientSubscription | null>(null);
 
   useEffect(() => {
     if (availableSlots.length > 0 && !availableSlots.includes(time)) {
@@ -213,9 +245,95 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
   );
 
   const activeSub = useMemo(
-    () => subscriptions.find((s) => s.status === 'active'),
+    () => subscriptions.find((s) => s.status === 'active' && s.remainingSessions > 0),
     [subscriptions]
   );
+
+  const pendingSub = useMemo(
+    () => subscriptions.find((s) => s.status === 'pending'),
+    [subscriptions]
+  );
+
+  const activePlansCatalog = useMemo(
+    () => subscriptionPlans.filter((p) => p.active !== false),
+    [subscriptionPlans]
+  );
+
+  const filteredShopPlans = useMemo(
+    () =>
+      activePlansCatalog.filter((p) => (shopFilter === 'all' ? true : p.type === shopFilter)),
+    [activePlansCatalog, shopFilter]
+  );
+
+  const openCheckoutModal = (plan: SubscriptionPlan) => {
+    setCheckoutPlan(plan);
+    setCheckoutStudioId(client?.studioId || visibleStudios[0]?.id || '');
+    setCheckoutPromoCode('');
+    setCheckoutRecipientName('');
+    setCheckoutGiftMessage('');
+    setCheckoutRequestNote('');
+    setCheckoutError('');
+  };
+
+  const matchedCheckoutPromo = useMemo(() => {
+    const code = checkoutPromoCode.trim().toUpperCase();
+    if (!code) return null;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    return (
+      promos.find(
+        (p) =>
+          p.active &&
+          p.code.toUpperCase() === code &&
+          (p.studioId === 'all' || p.studioId === checkoutStudioId) &&
+          (!p.validUntil || p.validUntil >= todayStr)
+      ) || null
+    );
+  }, [promos, checkoutPromoCode, checkoutStudioId]);
+
+  const handleConfirmPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutPlan) return;
+    if (!isOnline) {
+      setCheckoutError('Отправка запроса доступна при подключении к сети.');
+      return;
+    }
+    setCheckoutError('');
+    setCheckoutBusy(true);
+    try {
+      const res = await apiRequest<{
+        subscription: ClientSubscription;
+        finalPriceRub: number;
+      }>('/api/client-subscriptions/purchase', {
+        method: 'POST',
+        body: JSON.stringify({
+          planId: checkoutPlan.id,
+          studioId: checkoutStudioId || undefined,
+          promoCode: checkoutPromoCode.trim() || undefined,
+          requestNote: checkoutRequestNote.trim() || undefined,
+          ...(checkoutPlan.type === 'certificate'
+            ? {
+                recipientName: checkoutRecipientName.trim() || undefined,
+                giftMessage: checkoutGiftMessage.trim() || undefined,
+              }
+            : {}),
+        }),
+      });
+      onSubscriptionPurchased?.(res.subscription);
+      setPurchaseSuccess(
+        `Запрос отправлен администратору и владельцу студии: ${
+          res.subscription.type === 'certificate' ? 'подарочный сертификат' : 'абонемент'
+        } «${res.subscription.planName}» (код ${res.subscription.code}, ${
+          res.subscription.totalSessions
+        } зан., ${res.finalPriceRub.toLocaleString('ru-RU')} ₽) ожидает активации.`
+      );
+      setCheckoutPlan(null);
+      setTab('passes');
+    } catch (err) {
+      setCheckoutError(err instanceof Error ? err.message : 'Не удалось отправить запрос');
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
 
   const latestAnthro = client?.anthropometry[client.anthropometry.length - 1];
 
@@ -277,8 +395,49 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
     setPBirthDate(client?.birthDate || '');
     setPGoal(client?.goal || '');
     setPContra(client?.contraindications || '');
+    setPAvatarUrl(client?.avatarUrl || currentUser.avatarUrl || '');
     setProfileErr('');
     setShowProfileEdit(true);
+  };
+
+  const handleUploadProfileAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPAvatarBusy(true);
+    setProfileErr('');
+    try {
+      const dataUrl = await compressImageFile(file, 640, 0.85);
+      setPAvatarUrl(dataUrl);
+    } catch {
+      setProfileErr('Не удалось обработать изображение');
+    } finally {
+      setPAvatarBusy(false);
+    }
+  };
+
+  const handleQuickTopAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setTopAvatarBusy(true);
+    try {
+      const dataUrl = await compressImageFile(file, 640, 0.85);
+      const res = await apiRequest<{ user: UserAccount; client?: ClientProfile | null }>(
+        '/api/auth/profile',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ avatarUrl: dataUrl }),
+        }
+      );
+      onCurrentUserUpdated?.(res.user);
+      if (res.client) onClientUpdated?.(res.client);
+      setRatingNotice('Фото профиля обновлено.');
+    } catch {
+      // ignore invalid upload
+    } finally {
+      setTopAvatarBusy(false);
+    }
   };
 
   const handleSavePersonalData = async (e: React.FormEvent) => {
@@ -295,6 +454,7 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
             phone: pPhone.trim(),
             email: pEmail.trim(),
             telegramHandle: pTg.trim(),
+            avatarUrl: pAvatarUrl.trim(),
             ...(pStudioId ? { studioId: pStudioId } : {}),
             ...(client
               ? {
@@ -394,8 +554,26 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
       {/* Top Status & PWA Bar */}
       <div className="rounded-xl st-surface border st-border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-full st-accent-bg flex items-center justify-center font-display font-bold text-sm shrink-0">
-            {currentUser.avatarInitials}
+          <div className="relative shrink-0">
+            <ClientAvatar
+              name={client?.name || currentUser.name}
+              avatarUrl={client?.avatarUrl || currentUser.avatarUrl}
+              size="md"
+            />
+            <label
+              title="Изменить фото профиля"
+              className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full st-surface border st-border flex items-center justify-center shadow-sm cursor-pointer hover:opacity-90 ${
+                topAvatarBusy ? 'opacity-50 pointer-events-none' : ''
+              }`}
+            >
+              <ImagePlus className="w-3 h-3 st-accent-text" />
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleQuickTopAvatarUpload}
+                className="hidden"
+              />
+            </label>
           </div>
           <div>
             <h2 className="font-display text-lg font-bold">
@@ -449,6 +627,7 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
         {(
           [
             ['home', 'Обзор и записи'],
+            ['passes', `Абонементы и сертификаты (${subscriptions.length})`],
             ['studios', `Студии и рейтинги (${visibleStudios.length})`],
             ['book', 'Записаться на сессию'],
             ['progress', 'Мой прогресс'],
@@ -476,6 +655,22 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
         </div>
       )}
 
+      {purchaseSuccess && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{purchaseSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPurchaseSuccess('')}
+            className="text-emerald-700 hover:opacity-75 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {ratingNotice && (
         <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -496,14 +691,20 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
       {tab === 'home' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Active Subscription Card */}
-          <div className="lg:col-span-5 rounded-2xl st-hero-gradient text-white p-6 flex flex-col justify-between gap-5">
+          <div className="lg:col-span-5 rounded-2xl st-hero-gradient text-white p-6 flex flex-col justify-between gap-4">
             <div className="flex items-start justify-between">
               <div>
                 <div className="text-xs font-mono uppercase tracking-wider text-amber-300">
-                  {activeSub ? (activeSub.type === 'certificate' ? 'Сертификат' : 'Абонемент') : 'Разовые визиты'}
+                  {activeSub
+                    ? activeSub.type === 'certificate'
+                      ? 'Сертификат'
+                      : 'Абонемент'
+                    : pendingSub
+                    ? 'Запрос на активацию'
+                    : 'Разовые визиты'}
                 </div>
                 <div className="font-display text-xl font-bold mt-1">
-                  {activeSub?.planName || 'Без активного абонемента'}
+                  {activeSub?.planName || pendingSub?.planName || 'Без активного абонемента'}
                 </div>
               </div>
               <Ticket className="w-6 h-6 text-amber-300" />
@@ -512,7 +713,9 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
             {activeSub ? (
               <div className="flex items-end justify-between pt-4 border-t border-white/15">
                 <div>
-                  <div className="text-xs text-white/75">Осталось тренировок</div>
+                  <div className="text-xs text-white/75">
+                    Осталось · Пройдено {Math.max(0, activeSub.totalSessions - activeSub.remainingSessions)} из {activeSub.totalSessions}
+                  </div>
                   <div className="font-mono text-3xl font-bold tabular-nums mt-0.5">
                     {activeSub.remainingSessions} <span className="text-sm font-normal text-white/70">из {activeSub.totalSessions}</span>
                   </div>
@@ -522,11 +725,42 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
                   <div>до {activeSub.expiresAt}</div>
                 </div>
               </div>
+            ) : pendingSub ? (
+              <div className="pt-4 border-t border-white/15 space-y-1.5">
+                <div className="text-xs font-semibold text-amber-200">
+                  Ожидает активации администратором или владельцем студии
+                </div>
+                <div className="flex items-center justify-between text-xs font-mono text-white/85">
+                  <span>Код: {pendingSub.code}</span>
+                  <span>{pendingSub.totalSessions} зан.</span>
+                </div>
+              </div>
             ) : (
               <p className="text-xs text-white/80">
-                Оформите абонемент на 4 или 8 тренировок у администратора студии для выгодной стоимости.
+                Вы можете выбрать абонемент или подарочный сертификат в приложении и отправить запрос на активацию.
               </p>
             )}
+
+            <div className="pt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTab('passes')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-slate-900 text-xs font-semibold hover:bg-amber-50 transition-colors cursor-pointer"
+              >
+                <ShoppingBag className="w-3.5 h-3.5 text-amber-600" />
+                <span>{activeSub || pendingSub ? 'Абонементы и сертификаты' : 'Выбрать абонемент или сертификат'}</span>
+              </button>
+              {activeSub?.type === 'certificate' && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewCertSub(activeSub)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/25 text-white text-xs font-medium hover:bg-white/10 cursor-pointer"
+                >
+                  <Gift className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Открыть сертификат</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Upcoming Bookings */}
@@ -1620,8 +1854,239 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
         </div>
       )}
 
+      {/* TAB: PASSES & SHOP */}
+      {tab === 'passes' && (
+        <div className="space-y-6">
+          {/* Owned Subscriptions & Certificates */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold">Мои абонементы и сертификаты</h3>
+                <p className="text-xs text-slate-500">
+                  Актуальный баланс тренировок, коды активации и сроки действия
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                Всего: {subscriptions.length}
+              </span>
+            </div>
+
+            {subscriptions.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {subscriptions.map((sub) => {
+                  const info = getSubscriptionStatusInfo(sub);
+                  const st = studios.find((s) => s.id === sub.studioId);
+                  const pct = Math.round((info.remainingSessions / info.totalSessions) * 100);
+                  return (
+                    <div
+                      key={sub.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                              {sub.type === 'certificate' ? 'Подарочный сертификат' : 'Абонемент'}
+                            </div>
+                            <div className="font-display text-base font-bold mt-0.5">{sub.planName}</div>
+                          </div>
+                          <span
+                            className={`text-xs font-semibold shrink-0 ${
+                              info.key === 'active'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : info.key === 'pending'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : info.key === 'expired'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {info.label}
+                          </span>
+                        </div>
+
+                        {info.key === 'pending' && (
+                          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-800 dark:text-amber-200">
+                            Запрос отправлен в студию — ожидает активации администратором или владельцем.
+                            {sub.requestNote ? ` Комментарий: «${sub.requestNote}»` : ''}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                          <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/60">
+                            <div className="text-[10px] text-slate-500">Всего</div>
+                            <div className="font-mono font-bold text-sm tabular-nums">{info.totalSessions}</div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/60">
+                            <div className="text-[10px] text-slate-500">Пройдено</div>
+                            <div className="font-mono font-bold text-sm tabular-nums">{info.usedSessions}</div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/60">
+                            <div className="text-[10px] text-slate-500">Осталось</div>
+                            <div className="font-mono font-bold text-sm tabular-nums text-cyan-700 dark:text-cyan-400">
+                              {info.remainingSessions}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              info.key === 'pending'
+                                ? 'bg-amber-500'
+                                : 'bg-cyan-600 dark:bg-cyan-400'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-mono tabular-nums">
+                          <span>Код: {sub.code}</span>
+                          <span>
+                            {info.key === 'pending'
+                              ? `Запрос от ${sub.purchasedAt}`
+                              : `${sub.purchasedAt} — ${sub.expiresAt}`}
+                          </span>
+                        </div>
+                        {st && <div className="text-[11px] text-slate-500">Студия: {st.name}</div>}
+                        {sub.recipientName && (
+                          <div className="text-xs text-amber-700 dark:text-amber-300">
+                            Для: {sub.recipientName}
+                          </div>
+                        )}
+                      </div>
+
+                      {sub.type === 'certificate' && (
+                        <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/60 space-y-2">
+                          <GiftCertificateCard
+                            title={sub.planName}
+                            sessionsCount={sub.totalSessions}
+                            remainingSessions={sub.remainingSessions}
+                            priceRub={sub.priceRub}
+                            code={sub.code}
+                            expiresAt={sub.expiresAt}
+                            recipientName={sub.recipientName}
+                            giftMessage={sub.giftMessage}
+                            studioName={st?.name}
+                            design={sub.certificateDesign}
+                            compact
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewCertSub(sub)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-cyan-600" />
+                            <span>Открыть и скачать сертификат</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-6 text-center text-xs text-slate-500">
+                У вас пока нет оформленных абонементов или сертификатов — выберите подходящий тариф ниже.
+              </div>
+            )}
+          </div>
+
+          {/* Store: Buy Subscription or Gift Certificate */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4 text-cyan-600" />
+                  <span>Оформить абонемент или подарочный сертификат</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Отправьте запрос на оформление — администратор или владелец студии активирует карту в вашем кабинете
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
+                {(
+                  [
+                    ['all', 'Все'],
+                    ['subscription', 'Абонементы'],
+                    ['certificate', 'Сертификаты'],
+                  ] as const
+                ).map(([fk, fl]) => (
+                  <button
+                    key={fk}
+                    type="button"
+                    onClick={() => setShopFilter(fk)}
+                    className={`px-3 py-1 rounded-md cursor-pointer ${
+                      shopFilter === fk
+                        ? 'bg-white dark:bg-slate-900 font-semibold shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {fl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredShopPlans.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2.5">
+                    {plan.type === 'certificate' && (
+                      <GiftCertificateCard
+                        title={plan.name}
+                        sessionsCount={plan.sessionsCount}
+                        priceRub={plan.priceRub}
+                        validityDays={plan.validityDays}
+                        design={plan.certificateDesign}
+                        compact
+                      />
+                    )}
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {plan.type === 'certificate' ? 'Подарочный сертификат' : 'Абонемент'}
+                      </span>
+                      <span className="font-mono tabular-nums">{plan.validityDays} дн.</span>
+                    </div>
+                    <div className="font-display text-base font-bold">{plan.name}</div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-xl font-bold tabular-nums text-cyan-700 dark:text-cyan-400">
+                        {plan.priceRub.toLocaleString('ru-RU')} ₽
+                      </span>
+                      <span className="text-xs font-mono text-slate-500 tabular-nums">
+                        {plan.sessionsCount} зан.
+                      </span>
+                    </div>
+                    {plan.description && (
+                      <p className="text-xs text-slate-500 leading-relaxed">{plan.description}</p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => openCheckoutModal(plan)}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-cyan-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-cyan-500 cursor-pointer disabled:opacity-50"
+                  >
+                    {plan.type === 'certificate' ? 'Запросить сертификат' : 'Запросить абонемент'}
+                  </button>
+                </div>
+              ))}
+              {filteredShopPlans.length === 0 && (
+                <div className="md:col-span-3 py-8 text-center text-xs text-slate-500">
+                  Доступных предложений в этой категории пока нет.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Bottom Thumb-Zone Navigation */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 st-surface backdrop-blur-md border-t st-border grid grid-cols-6 h-16">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 st-surface backdrop-blur-md border-t st-border grid grid-cols-7 h-16">
         <button
           type="button"
           onClick={() => setTab('home')}
@@ -1631,6 +2096,16 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
         >
           <Home className="w-5 h-5" />
           <span className="mt-0.5">Главная</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('passes')}
+          className={`flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium ${
+            tab === 'passes' ? 'st-accent-text' : 'st-muted'
+          }`}
+        >
+          <Ticket className="w-5 h-5" />
+          <span className="mt-0.5">Карты</span>
         </button>
         <button
           type="button"
@@ -1832,6 +2307,41 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
               </button>
             </div>
 
+            <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <ClientAvatar name={pName || currentUser.name} avatarUrl={pAvatarUrl} size="lg" />
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer">
+                    <ImagePlus className="w-3.5 h-3.5 text-cyan-600" />
+                    <span>{pAvatarBusy ? 'Сжатие...' : pAvatarUrl ? 'Заменить фото' : 'Загрузить фото'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadProfileAvatar}
+                      className="hidden"
+                    />
+                  </label>
+                  {pAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setPAvatarUrl('')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Удалить</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  placeholder="или ссылка на фото (https://...)"
+                  value={pAvatarUrl.startsWith('data:') ? '' : pAvatarUrl}
+                  onChange={(e) => setPAvatarUrl(e.target.value)}
+                  className="w-full px-2.5 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+              </div>
+            </div>
+
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">ФИО</label>
               <input
@@ -2007,6 +2517,218 @@ export const ClientMobilePortalView: React.FC<ClientPortalProps> = ({
           studio={studios.find((s) => s.id === reportModalSession.studioId)}
           onClose={() => setReportModalSession(null)}
         />
+      )}
+
+      {/* Modal: Checkout Subscription / Gift Certificate */}
+      {checkoutPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 overflow-y-auto">
+          <form
+            onSubmit={handleConfirmPurchase}
+            className="w-full max-w-lg my-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-wider text-cyan-700 dark:text-cyan-400">
+                  {checkoutPlan.type === 'certificate' ? 'Подарочный сертификат' : 'Абонемент'}
+                </div>
+                <h3 className="font-display text-lg font-bold mt-0.5">{checkoutPlan.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutPlan(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {checkoutPlan.type === 'certificate' && (
+              <GiftCertificateCard
+                title={checkoutPlan.name}
+                sessionsCount={checkoutPlan.sessionsCount}
+                priceRub={
+                  matchedCheckoutPromo
+                    ? Math.round((checkoutPlan.priceRub * (100 - matchedCheckoutPromo.discountPercent)) / 100)
+                    : checkoutPlan.priceRub
+                }
+                validityDays={checkoutPlan.validityDays}
+                recipientName={checkoutRecipientName.trim() || undefined}
+                giftMessage={checkoutGiftMessage.trim() || undefined}
+                studioName={visibleStudios.find((s) => s.id === checkoutStudioId)?.name}
+                design={checkoutPlan.certificateDesign}
+                compact
+              />
+            )}
+
+            <div className="grid grid-cols-2 gap-3 text-xs p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+              <div>
+                <div className="text-slate-500">Тренировок</div>
+                <div className="font-mono font-bold text-sm tabular-nums">{checkoutPlan.sessionsCount}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-slate-500">Срок действия</div>
+                <div className="font-mono font-bold text-sm tabular-nums">{checkoutPlan.validityDays} дн.</div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Студия
+              </label>
+              <select
+                value={checkoutStudioId}
+                onChange={(e) => setCheckoutStudioId(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                {visibleStudios.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {checkoutPlan.type === 'certificate' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Кому (имя на сертификате)
+                  </label>
+                  <input
+                    type="text"
+                    value={checkoutRecipientName}
+                    onChange={(e) => setCheckoutRecipientName(e.target.value)}
+                    placeholder="Необязательно"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Поздравление / подпись
+                  </label>
+                  <input
+                    type="text"
+                    value={checkoutGiftMessage}
+                    onChange={(e) => setCheckoutGiftMessage(e.target.value)}
+                    placeholder="Здоровья и лёгкости в спине!"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Промокод (если есть)
+              </label>
+              <input
+                type="text"
+                value={checkoutPromoCode}
+                onChange={(e) => setCheckoutPromoCode(e.target.value.toUpperCase())}
+                placeholder="Например: FIRST15"
+                className="w-full px-3 py-2 text-xs font-mono uppercase rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              {matchedCheckoutPromo && (
+                <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">
+                  Применён промокод {matchedCheckoutPromo.code}: скидка {matchedCheckoutPromo.discountPercent}%
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                Комментарий для администратора (необязательно)
+              </label>
+              <input
+                type="text"
+                value={checkoutRequestNote}
+                onChange={(e) => setCheckoutRequestNote(e.target.value)}
+                placeholder="Например: желаемая дата активации или удобное время связи"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-200">
+              После отправки запроса администратор или владелец студии активирует{' '}
+              {checkoutPlan.type === 'certificate' ? 'подарочный сертификат' : 'абонемент'} в вашем кабинете.
+            </div>
+
+            {checkoutError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                {checkoutError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div>
+                <div className="text-[11px] text-slate-500">Стоимость</div>
+                <div className="font-mono text-xl font-bold tabular-nums">
+                  {(matchedCheckoutPromo
+                    ? Math.max(
+                        0,
+                        Math.round((checkoutPlan.priceRub * (100 - matchedCheckoutPromo.discountPercent)) / 100)
+                      )
+                    : checkoutPlan.priceRub
+                  ).toLocaleString('ru-RU')}{' '}
+                  ₽
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCheckoutPlan(null)}
+                  className="px-4 py-2.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  disabled={checkoutBusy}
+                  className="px-5 py-2.5 text-xs font-semibold rounded-xl bg-slate-900 dark:bg-cyan-600 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {checkoutBusy ? 'Отправляем...' : 'Отправить запрос'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Preview Owned Gift Certificate */}
+      {previewCertSub && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold">{previewCertSub.planName}</h3>
+                <div className="text-xs text-slate-500">
+                  Код {previewCertSub.code} · Осталось {previewCertSub.remainingSessions} из{' '}
+                  {previewCertSub.totalSessions} · до {previewCertSub.expiresAt}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewCertSub(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <GiftCertificateCard
+              title={previewCertSub.planName}
+              sessionsCount={previewCertSub.totalSessions}
+              remainingSessions={previewCertSub.remainingSessions}
+              priceRub={previewCertSub.priceRub}
+              code={previewCertSub.code}
+              expiresAt={previewCertSub.expiresAt}
+              recipientName={previewCertSub.recipientName}
+              giftMessage={previewCertSub.giftMessage}
+              studioName={studios.find((s) => s.id === previewCertSub.studioId)?.name}
+              design={previewCertSub.certificateDesign}
+              downloadable
+            />
+          </div>
+        </div>
       )}
     </div>
   );

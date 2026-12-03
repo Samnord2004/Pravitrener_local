@@ -9,8 +9,13 @@ import {
   Archive,
   ArchiveRestore,
   CalendarClock,
+  Eye,
+  X,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react';
 import type {
+  CertificateDesignConfig,
   ClientProfile,
   ClientSubscription,
   PromoCode,
@@ -26,6 +31,9 @@ import {
   SERVICE_CATEGORY_SHORT_MAP,
   inferServiceCategory,
 } from '../utils/serviceCategories';
+import { DEFAULT_CERTIFICATE_DESIGN } from '../utils/certificateDesign';
+import { GiftCertificateCard } from './GiftCertificateCard';
+import { GiftCertificateDesigner } from './GiftCertificateDesigner';
 
 interface ServicesPromosSubsProps {
   studios: Studio[];
@@ -51,7 +59,7 @@ interface ServicesPromosSubsProps {
 
 type ServiceSortMode = 'default' | 'price_asc' | 'price_desc' | 'duration_asc' | 'name_asc';
 type PlanFilterMode = 'active' | 'archived' | 'all';
-type SubFilterMode = 'actual' | 'worked_out' | 'archived' | 'all';
+type SubFilterMode = 'actual' | 'pending' | 'worked_out' | 'archived' | 'all';
 
 const CATEGORY_ORDER: Record<ServiceCategory, number> = {
   relax: 1,
@@ -78,7 +86,7 @@ function diffDaysBetweenDates(startStr: string, endStr: string): number | null {
 }
 
 function isWorkedOutSubscription(sub: ClientSubscription): boolean {
-  return sub.status === 'used' || sub.status === 'expired' || sub.remainingSessions <= 0;
+  return sub.status !== 'pending' && (sub.status === 'used' || sub.status === 'expired' || sub.remainingSessions <= 0);
 }
 
 export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
@@ -148,6 +156,9 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
   const [planPrice, setPlanPrice] = useState(18000);
   const [planValidityDays, setPlanValidityDays] = useState(90);
   const [planDesc, setPlanDesc] = useState('');
+  const [planCertDesign, setPlanCertDesign] = useState<CertificateDesignConfig>(
+    DEFAULT_CERTIFICATE_DESIGN
+  );
 
   const [editingPlan, setEditingPlan] = useState<SubscriptionPlan | null>(null);
   const [editPlanType, setEditPlanType] = useState<'subscription' | 'certificate'>('subscription');
@@ -157,6 +168,9 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
   const [editPlanValidityDays, setEditPlanValidityDays] = useState(90);
   const [editPlanDesc, setEditPlanDesc] = useState('');
   const [editPlanActive, setEditPlanActive] = useState(true);
+  const [editPlanCertDesign, setEditPlanCertDesign] = useState<CertificateDesignConfig>(
+    DEFAULT_CERTIFICATE_DESIGN
+  );
   const [confirmDeletePlanId, setConfirmDeletePlanId] = useState<string | null>(null);
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
 
@@ -181,9 +195,12 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
       activePlans[0]?.validityDays || subscriptionPlans[0]?.validityDays || 90
     )
   );
+  const [issueRecipientName, setIssueRecipientName] = useState('');
+  const [issueGiftMessage, setIssueGiftMessage] = useState('');
 
   // Issued Client Subscriptions Filter, Edit, Archive & Delete
   const [subFilter, setSubFilter] = useState<SubFilterMode>('actual');
+  const [previewCertificateSub, setPreviewCertificateSub] = useState<ClientSubscription | null>(null);
   const [editingSub, setEditingSub] = useState<ClientSubscription | null>(null);
   const [editSubName, setEditSubName] = useState('');
   const [editSubType, setEditSubType] = useState<'subscription' | 'certificate'>('subscription');
@@ -193,6 +210,11 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
   const [editSubStart, setEditSubStart] = useState('');
   const [editSubExpires, setEditSubExpires] = useState('');
   const [editSubStatus, setEditSubStatus] = useState<ClientSubscription['status']>('active');
+  const [editSubRecipient, setEditSubRecipient] = useState('');
+  const [editSubMessage, setEditSubMessage] = useState('');
+  const [editSubCertDesign, setEditSubCertDesign] = useState<CertificateDesignConfig>(
+    DEFAULT_CERTIFICATE_DESIGN
+  );
   const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
   const [confirmBulkDeleteUsed, setConfirmBulkDeleteUsed] = useState(false);
   const [busySubId, setBusySubId] = useState<string | null>(null);
@@ -221,18 +243,25 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
     return subscriptionPlans;
   }, [subscriptionPlans, planFilter]);
 
+  const pendingClientSubs = useMemo(
+    () => clientSubscriptions.filter((s) => s.status === 'pending'),
+    [clientSubscriptions]
+  );
+
   const subCounts = useMemo(() => {
     const actual = clientSubscriptions.filter((s) => s.status === 'active' && s.remainingSessions > 0).length;
+    const pending = pendingClientSubs.length;
     const workedOut = clientSubscriptions.filter(
       (s) => s.status !== 'archived' && isWorkedOutSubscription(s)
     ).length;
     const archived = clientSubscriptions.filter((s) => s.status === 'archived').length;
-    return { actual, workedOut, archived, all: clientSubscriptions.length };
-  }, [clientSubscriptions]);
+    return { actual, pending, workedOut, archived, all: clientSubscriptions.length };
+  }, [clientSubscriptions, pendingClientSubs]);
 
   const filteredClientSubs = useMemo(() => {
     return clientSubscriptions.filter((s) => {
       if (subFilter === 'actual') return s.status === 'active' && s.remainingSessions > 0;
+      if (subFilter === 'pending') return s.status === 'pending';
       if (subFilter === 'worked_out') return s.status !== 'archived' && isWorkedOutSubscription(s);
       if (subFilter === 'archived') return s.status === 'archived';
       return true;
@@ -367,6 +396,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
           validityDays: planValidityDays,
           description: planDesc,
           active: true,
+          ...(planType === 'certificate' ? { certificateDesign: planCertDesign } : {}),
         }),
       });
       onSubscriptionPlanAdded(created);
@@ -374,6 +404,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
       setPlanName('');
       setPlanDesc('');
       setPlanValidityDays(90);
+      setPlanCertDesign(DEFAULT_CERTIFICATE_DESIGN);
       setSubNotice(`Создан тариф «${created.name}» со сроком действия ${created.validityDays} дн.`);
     } catch (err) {
       setServiceError(err instanceof Error ? err.message : 'Не удалось создать тариф');
@@ -390,6 +421,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
     setEditPlanValidityDays(pl.validityDays);
     setEditPlanDesc(pl.description);
     setEditPlanActive(pl.active);
+    setEditPlanCertDesign({ ...DEFAULT_CERTIFICATE_DESIGN, ...(pl.certificateDesign || {}) });
   };
 
   const handleSaveEditPlan = async (e: React.FormEvent) => {
@@ -408,6 +440,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
           validityDays: editPlanValidityDays,
           description: editPlanDesc,
           active: editPlanActive,
+          ...(editPlanType === 'certificate' ? { certificateDesign: editPlanCertDesign } : {}),
         }),
       });
       onSubscriptionPlanUpdated(updated);
@@ -461,6 +494,8 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
     setIssueStartDate(start);
     setIssueValidityDays(days);
     setIssueExpiresAt(addDaysToIsoDate(start, days));
+    setIssueRecipientName('');
+    setIssueGiftMessage('');
     setShowIssueSub(true);
   };
 
@@ -477,6 +512,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
     e.preventDefault();
     setServiceError('');
     try {
+      const selectedPlan = subscriptionPlans.find((p) => p.id === issuePlanId);
       const created = await apiRequest<ClientSubscription>('/api/client-subscriptions', {
         method: 'POST',
         body: JSON.stringify({
@@ -486,6 +522,12 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
           purchasedAt: issueStartDate,
           validityDays: issueValidityDays,
           expiresAt: issueExpiresAt,
+          ...(selectedPlan?.type === 'certificate'
+            ? {
+                recipientName: issueRecipientName.trim() || undefined,
+                giftMessage: issueGiftMessage.trim() || undefined,
+              }
+            : {}),
         }),
       });
       onSubscriptionIssued(created);
@@ -508,6 +550,9 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
     setEditSubStart(sub.purchasedAt);
     setEditSubExpires(sub.expiresAt);
     setEditSubStatus(sub.status);
+    setEditSubRecipient(sub.recipientName || '');
+    setEditSubMessage(sub.giftMessage || '');
+    setEditSubCertDesign({ ...DEFAULT_CERTIFICATE_DESIGN, ...(sub.certificateDesign || {}) });
   };
 
   const handleSaveEditSub = async (e: React.FormEvent) => {
@@ -527,6 +572,13 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
           purchasedAt: editSubStart,
           expiresAt: editSubExpires,
           status: editSubStatus,
+          ...(editSubType === 'certificate'
+            ? {
+                recipientName: editSubRecipient,
+                giftMessage: editSubMessage,
+                certificateDesign: editSubCertDesign,
+              }
+            : {}),
         }),
       });
       setEditingSub(null);
@@ -561,6 +613,25 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
       );
     } catch (err) {
       setServiceError(err instanceof Error ? err.message : 'Не удалось изменить статус архива');
+    } finally {
+      setBusySubId(null);
+    }
+  };
+
+  const handleActivateSub = async (sub: ClientSubscription) => {
+    setServiceError('');
+    setBusySubId(sub.id);
+    try {
+      const updated = await apiRequest<ClientSubscription>(
+        `/api/client-subscriptions/${sub.id}/activate`,
+        { method: 'POST' }
+      );
+      onSubscriptionUpdated();
+      setSubNotice(
+        `${updated.type === 'certificate' ? 'Сертификат' : 'Абонемент'} ${updated.code} («${updated.planName}») для ${updated.clientName} активирован до ${updated.expiresAt}.`
+      );
+    } catch (err) {
+      setServiceError(err instanceof Error ? err.message : 'Не удалось активировать');
     } finally {
       setBusySubId(null);
     }
@@ -633,13 +704,18 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('subs')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
               subTab === 'subs'
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400'
             }`}
           >
-            Абонементы и сертификаты ({clientSubscriptions.length})
+            <span>Абонементы и сертификаты ({clientSubscriptions.length})</span>
+            {subCounts.pending > 0 && (
+              <span className="font-mono text-[11px] font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                · +{subCounts.pending}
+              </span>
+            )}
           </button>
         </div>
 
@@ -962,6 +1038,18 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 leading-relaxed">{pl.description}</p>
+                    {pl.type === 'certificate' && (
+                      <div className="pt-1">
+                        <GiftCertificateCard
+                          title={pl.name}
+                          sessionsCount={pl.sessionsCount}
+                          priceRub={pl.priceRub}
+                          validityDays={pl.validityDays}
+                          design={pl.certificateDesign}
+                          compact
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1.5 text-xs">
@@ -1030,6 +1118,78 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
             )}
           </div>
 
+          {/* Pending Activation Requests Banner */}
+          {pendingClientSubs.length > 0 && (
+            <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <h4 className="font-display text-sm font-bold">
+                    Запросы клиентов на активацию ({pendingClientSubs.length})
+                  </h4>
+                </div>
+                <span className="text-xs text-amber-800 dark:text-amber-300">
+                  Активируйте абонемент или сертификат, чтобы он стал доступен клиенту для списания
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {pendingClientSubs.map((reqSub) => {
+                  const isBusy = busySubId === reqSub.id;
+                  return (
+                    <div
+                      key={reqSub.id}
+                      className="p-3.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {reqSub.clientName}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500">· {reqSub.code}</span>
+                        </div>
+                        <div className="text-slate-700 dark:text-slate-200 font-medium">
+                          {reqSub.type === 'certificate' ? 'Сертификат' : 'Абонемент'} «{reqSub.planName}» ·{' '}
+                          <span className="font-mono tabular-nums">{reqSub.totalSessions} зан.</span>
+                          {typeof reqSub.priceRub === 'number' && (
+                            <span className="font-mono tabular-nums text-slate-500">
+                              {' '}
+                              · {reqSub.priceRub.toLocaleString('ru-RU')} ₽
+                            </span>
+                          )}
+                        </div>
+                        {reqSub.requestNote && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                            Комментарий: «{reqSub.requestNote}»
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleActivateSub(reqSub)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Активировать</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDeleteSub(reqSub.id)}
+                          title="Отклонить и удалить запрос"
+                          className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-50"
+                        >
+                          Отклонить
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Issued Client Subscriptions */}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -1043,6 +1203,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                   {(
                     [
                       { id: 'actual', label: `Активные (${subCounts.actual})` },
+                      { id: 'pending', label: `Запросы (${subCounts.pending})` },
                       { id: 'worked_out', label: `Отработанные (${subCounts.workedOut})` },
                       { id: 'archived', label: `Архив (${subCounts.archived})` },
                       { id: 'all', label: `Все (${subCounts.all})` },
@@ -1055,6 +1216,8 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                       className={`px-2.5 py-1 text-xs rounded-md cursor-pointer whitespace-nowrap ${
                         subFilter === item.id
                           ? 'bg-white dark:bg-slate-900 font-semibold shadow-sm'
+                          : item.id === 'pending' && subCounts.pending > 0
+                          ? 'text-amber-700 dark:text-amber-400 font-medium'
                           : 'text-slate-500'
                       }`}
                     >
@@ -1134,20 +1297,31 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                           <div className="text-[11px] text-slate-400">
                             {sub.type === 'certificate' ? 'Сертификат' : 'Абонемент'}
                           </div>
+                          {sub.requestNote && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                              Запрос: {sub.requestNote}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
                           {sub.remainingSessions} / {sub.totalSessions}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
                           <div>
-                            {sub.purchasedAt} — {sub.expiresAt}
+                            {sub.status === 'pending'
+                              ? `Запрос от ${sub.purchasedAt}`
+                              : `${sub.purchasedAt} — ${sub.expiresAt}`}
                           </div>
-                          {daysLen !== null && (
+                          {daysLen !== null && sub.status !== 'pending' && (
                             <div className="text-[10px] text-slate-400">Период: {daysLen} дн.</div>
                           )}
                         </td>
                         <td className="py-3 px-4 text-xs whitespace-nowrap">
-                          {sub.status === 'active' && sub.remainingSessions > 0 ? (
+                          {sub.status === 'pending' ? (
+                            <span className="text-amber-600 dark:text-amber-400 font-medium">
+                              ◷ Ожидает активации
+                            </span>
+                          ) : sub.status === 'active' && sub.remainingSessions > 0 ? (
                             <span className="text-emerald-600 dark:text-emerald-400 font-medium">● Активен</span>
                           ) : sub.status === 'archived' ? (
                             <span className="text-amber-600 dark:text-amber-400 font-medium">◫ В архиве</span>
@@ -1159,6 +1333,29 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center justify-end gap-1">
+                            {sub.status === 'pending' && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleActivateSub(sub)}
+                                title="Активировать карту для клиента"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Активировать</span>
+                              </button>
+                            )}
+                            {sub.type === 'certificate' && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewCertificateSub(sub)}
+                                title="Открыть оформление сертификата"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs hover:opacity-90 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span className="hidden xl:inline">Сертификат</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEditSub(sub)}
@@ -1512,7 +1709,9 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleAddPlan}
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl"
+            className={`w-full ${
+              planType === 'certificate' ? 'max-w-3xl' : 'max-w-md'
+            } my-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto`}
           >
             <h3 className="font-display text-lg font-semibold">Новый тариф абонемента / сертификата</h3>
             <div>
@@ -1592,6 +1791,16 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
               onChange={(e) => setPlanDesc(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
+            {planType === 'certificate' && (
+              <GiftCertificateDesigner
+                design={planCertDesign}
+                onChange={setPlanCertDesign}
+                previewTitle={planName || 'Подарочный сертификат'}
+                previewSessions={planSessions}
+                previewPriceRub={planPrice}
+                previewValidityDays={planValidityDays}
+              />
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1616,7 +1825,9 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveEditPlan}
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl"
+            className={`w-full ${
+              editPlanType === 'certificate' ? 'max-w-3xl' : 'max-w-md'
+            } my-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto`}
           >
             <h3 className="font-display text-lg font-semibold">Редактировать тариф / сертификат</h3>
             <div>
@@ -1697,6 +1908,16 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
+            {editPlanType === 'certificate' && (
+              <GiftCertificateDesigner
+                design={editPlanCertDesign}
+                onChange={setEditPlanCertDesign}
+                previewTitle={editPlanName || 'Подарочный сертификат'}
+                previewSessions={editPlanSessions}
+                previewPriceRub={editPlanPrice}
+                previewValidityDays={editPlanValidityDays}
+              />
+            )}
             <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
               <input
                 type="checkbox"
@@ -1840,6 +2061,47 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
               </div>
             </div>
 
+            {(() => {
+              const selectedIssuePlan = subscriptionPlans.find((p) => p.id === issuePlanId);
+              if (selectedIssuePlan?.type !== 'certificate') return null;
+              return (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs mb-1">Кому (имя на сертификате)</label>
+                      <input
+                        type="text"
+                        placeholder="Необязательно"
+                        value={issueRecipientName}
+                        onChange={(e) => setIssueRecipientName(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs mb-1">Пожелание</label>
+                      <input
+                        type="text"
+                        placeholder="С наилучшими пожеланиями!"
+                        value={issueGiftMessage}
+                        onChange={(e) => setIssueGiftMessage(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
+                  <GiftCertificateCard
+                    title={selectedIssuePlan.name}
+                    sessionsCount={selectedIssuePlan.sessionsCount}
+                    priceRub={selectedIssuePlan.priceRub}
+                    expiresAt={issueExpiresAt}
+                    recipientName={issueRecipientName.trim() || undefined}
+                    giftMessage={issueGiftMessage.trim() || undefined}
+                    design={selectedIssuePlan.certificateDesign}
+                    compact
+                  />
+                </div>
+              );
+            })()}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1864,7 +2126,9 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveEditSub}
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl"
+            className={`w-full ${
+              editSubType === 'certificate' ? 'max-w-3xl' : 'max-w-md'
+            } my-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto`}
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-lg font-semibold">Редактирование абонемента / сертификата</h3>
@@ -1936,6 +2200,7 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
                   onChange={(e) => setEditSubStatus(e.target.value as ClientSubscription['status'])}
                   className="w-full px-2 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
+                  <option value="pending">Ожидает активации</option>
                   <option value="active">Активен</option>
                   <option value="used">Отработан</option>
                   <option value="expired">Истёк</option>
@@ -1984,6 +2249,41 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
               </div>
             </div>
 
+            {editSubType === 'certificate' && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs mb-1">Получатель (для кого)</label>
+                    <input
+                      type="text"
+                      value={editSubRecipient}
+                      onChange={(e) => setEditSubRecipient(e.target.value)}
+                      placeholder="Имя получателя"
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs mb-1">Текст поздравления</label>
+                    <input
+                      type="text"
+                      value={editSubMessage}
+                      onChange={(e) => setEditSubMessage(e.target.value)}
+                      placeholder="Пожелание на сертификате"
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+                <GiftCertificateDesigner
+                  design={editSubCertDesign}
+                  onChange={setEditSubCertDesign}
+                  previewTitle={editSubName || 'Подарочный сертификат'}
+                  previewSessions={editSubTotal}
+                  previewPriceRub={editingSub.priceRub || 0}
+                  previewValidityDays={diffDaysBetweenDates(editSubStart, editSubExpires) || 90}
+                />
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -2001,6 +2301,43 @@ export const ServicesPromosSubsView: React.FC<ServicesPromosSubsProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal: Preview Issued Certificate */}
+      {previewCertificateSub && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold">{previewCertificateSub.planName}</h3>
+                <div className="text-xs text-slate-500">
+                  Владелец: {previewCertificateSub.clientName} · Осталось {previewCertificateSub.remainingSessions} из{' '}
+                  {previewCertificateSub.totalSessions}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewCertificateSub(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <GiftCertificateCard
+              title={previewCertificateSub.planName}
+              sessionsCount={previewCertificateSub.totalSessions}
+              remainingSessions={previewCertificateSub.remainingSessions}
+              priceRub={previewCertificateSub.priceRub}
+              code={previewCertificateSub.code}
+              expiresAt={previewCertificateSub.expiresAt}
+              recipientName={previewCertificateSub.recipientName}
+              giftMessage={previewCertificateSub.giftMessage}
+              studioName={studios.find((s) => s.id === previewCertificateSub.studioId)?.name}
+              design={previewCertificateSub.certificateDesign}
+              downloadable
+            />
+          </div>
         </div>
       )}
     </div>

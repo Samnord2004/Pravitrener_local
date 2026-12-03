@@ -28,9 +28,7 @@ import type {
   RatingReview,
   BrandAboutInfo,
   StudioSocialLinks,
-  LegalAcceptanceRecord,
 } from '../types';
-import { LegalAgreementsPanel, OwnerLegalConfirmationsPanel } from './LegalAgreementsModal';
 import { apiRequest } from '../utils/api';
 import { formatStudioOpenHours, parseStudioScheduleHours } from '../utils/studioHours';
 import { DEFAULT_BRAND_ABOUT } from '../utils/brandAbout';
@@ -56,9 +54,6 @@ interface OverviewProps {
   services: ServiceItem[];
   reviews?: RatingReview[];
   brandAbout?: BrandAboutInfo;
-  legalAcceptances?: LegalAcceptanceRecord[];
-  onLegalAccepted?: (res: { user: UserAccount; record: LegalAcceptanceRecord }) => void;
-  onLegalMarkedRead?: (rec: LegalAcceptanceRecord) => void;
   onBrandAboutUpdated?: (info: BrandAboutInfo) => void;
   onStudioAdded: (studio: Studio) => void;
   onStudioUpdated: (studio: Studio) => void;
@@ -77,14 +72,12 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
   services,
   reviews = [],
   brandAbout,
-  legalAcceptances = [],
-  onLegalAccepted,
-  onLegalMarkedRead,
   onBrandAboutUpdated,
   onStudioAdded,
   onStudioUpdated,
   onStudioDeleted,
 }) => {
+  const isOwner = currentUser.role === 'owner';
   const canManageStudios = currentUser.role === 'owner' || currentUser.role === 'admin';
   const effectiveBrandAbout = brandAbout || DEFAULT_BRAND_ABOUT;
 
@@ -473,7 +466,7 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
               {st.name}
             </button>
           ))}
-          {canManageStudios && (
+          {isOwner && (
             <button
               type="button"
               onClick={openCreateStudioModal}
@@ -651,10 +644,12 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
             <div>
               <h3 className="font-display text-base font-semibold">Студии и режим работы</h3>
               <span className="text-xs text-slate-500">
-                Всего в сети: {studios.length} · описание, фото и рейтинги
+                {isOwner
+                  ? `Всего в сети: ${studios.length} · описание, фото и рейтинги`
+                  : 'Режим работы, описание, фото и рейтинги студии'}
               </span>
             </div>
-            {canManageStudios && (
+            {isOwner && (
               <button
                 type="button"
                 onClick={openCreateStudioModal}
@@ -859,7 +854,8 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
                             </button>
                           )}
 
-                          {canManageStudios && (
+                          {canManageStudios &&
+                            (isOwner || currentUser.studioId === st.id) && (
                             <>
                               <button
                                 type="button"
@@ -884,40 +880,41 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
                                 <span>Редактировать</span>
                               </button>
 
-                              {isConfirmDelete ? (
-                                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800">
-                                  <span className="text-[11px] text-rose-700 dark:text-rose-300">Удалить?</span>
+                              {isOwner &&
+                                (isConfirmDelete ? (
+                                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800">
+                                    <span className="text-[11px] text-rose-700 dark:text-rose-300">Удалить?</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteStudio(st.id)}
+                                      className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11px] font-medium cursor-pointer"
+                                    >
+                                      Да
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteStudioId(null)}
+                                      className="px-1 py-0.5 text-[11px] text-slate-500 cursor-pointer"
+                                    >
+                                      Нет
+                                    </button>
+                                  </div>
+                                ) : (
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteStudio(st.id)}
-                                    className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11px] font-medium cursor-pointer"
+                                    disabled={studios.length <= 1}
+                                    title={
+                                      studios.length <= 1
+                                        ? 'В сети должна оставаться хотя бы одна студия'
+                                        : 'Удалить студию'
+                                    }
+                                    onClick={() => setConfirmDeleteStudioId(st.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:border-rose-400 disabled:opacity-40 cursor-pointer"
                                   >
-                                    Да
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Удалить</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteStudioId(null)}
-                                    className="px-1 py-0.5 text-[11px] text-slate-500 cursor-pointer"
-                                  >
-                                    Нет
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={studios.length <= 1}
-                                  title={
-                                    studios.length <= 1
-                                      ? 'В сети должна оставаться хотя бы одна студия'
-                                      : 'Удалить студию'
-                                  }
-                                  onClick={() => setConfirmDeleteStudioId(st.id)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:border-rose-400 disabled:opacity-40 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Удалить</span>
-                                </button>
-                              )}
+                                ))}
                             </>
                           )}
                         </div>
@@ -1099,19 +1096,6 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
           </div>
         </div>
       )}
-
-      {currentUser.role === 'owner' && (
-        <OwnerLegalConfirmationsPanel
-          confirmations={legalAcceptances}
-          onMarkedRead={onLegalMarkedRead}
-        />
-      )}
-
-      <LegalAgreementsPanel
-        currentUser={currentUser}
-        brandName={effectiveBrandAbout.brandName}
-        onAccepted={onLegalAccepted}
-      />
 
       {/* Modal: Create / Edit Studio */}
       {showStudioModal && (

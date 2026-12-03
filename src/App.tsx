@@ -31,6 +31,7 @@ import {
   Type,
   Minus,
   Plus,
+  HelpCircle,
 } from 'lucide-react';
 import type {
   Booking,
@@ -76,16 +77,22 @@ import {
 import {
   STYLE_THEME_OPTIONS,
   applyBackgroundSettingsToDom,
+  applyBlockAppearanceToDom,
   applyStyleThemeToDom,
+  clampBlockOpacity,
   clampFontScale,
   DEFAULT_FONT_SCALE,
   FONT_SCALE_STEP,
+  getDefaultBlockGlare,
+  getDefaultBlockOpacity,
   getInitialBackgroundSettings,
+  getInitialBlockAppearance,
   getInitialStyleTheme,
   getInitialTabFontScales,
   MAX_FONT_SCALE,
   MIN_FONT_SCALE,
   saveTabFontScales,
+  type BlockAppearanceSettings,
 } from './utils/themes';
 import { LoginView } from './components/LoginView';
 import { PublicBookingView } from './components/PublicBookingView';
@@ -105,8 +112,11 @@ import { NotificationsCenterView } from './components/NotificationsCenterView';
 import { ClientMobilePortalView } from './components/ClientMobilePortalView';
 import { TrainerMobilePortalView } from './components/TrainerMobilePortalView';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
+import { ClientAvatar } from './components/ClientAvatar';
 import { StaffPushPromptModal } from './components/StaffPushPromptModal';
 import { LegalAgreementsModal } from './components/LegalAgreementsModal';
+import { LegalAgreementsTabView } from './components/LegalAgreementsTabView';
+import { FaqGuideView } from './components/FaqGuideView';
 import {
   setActiveLegalBundle,
   userNeedsLegalAcceptance,
@@ -145,7 +155,9 @@ type NavTab =
   | 'trainer_blog'
   | 'trainer_history'
   | 'trainer_profile'
-  | 'client_portal';
+  | 'client_portal'
+  | 'faq'
+  | 'legal_docs';
 
 interface AppStateData {
   studios: Studio[];
@@ -210,6 +222,10 @@ export default function App() {
   const [selectedStudioId, setSelectedStudioId] = useState<string>('all');
   const [activeBookingForSession, setActiveBookingForSession] = useState<Booking | null>(null);
   const [activeProgramIdForSession, setActiveProgramIdForSession] = useState<string | null>(null);
+  const [scheduleBookingPrefill, setScheduleBookingPrefill] = useState<{
+    clientId: string;
+    nonce: number;
+  } | null>(null);
   const [activeSessionBanner, setActiveSessionBanner] = useState<ActiveLiveSessionBannerState>({
     active: false,
     clientName: '',
@@ -245,6 +261,9 @@ export default function App() {
   const [styleTheme, setStyleTheme] = useState<StudioStyleTheme>(() => getInitialStyleTheme());
   const [bgImage, setBgImage] = useState<string>(() => getInitialBackgroundSettings().imageUrl);
   const [bgOpacity, setBgOpacity] = useState<number>(() => getInitialBackgroundSettings().opacity);
+  const [blockAppearance, setBlockAppearance] = useState<BlockAppearanceSettings>(() =>
+    getInitialBlockAppearance(getInitialStyleTheme())
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('atlant_sidebar_collapsed') === '1';
   });
@@ -310,7 +329,21 @@ export default function App() {
 
   useEffect(() => {
     applyStyleThemeToDom(styleTheme, theme);
+    setBlockAppearance((prev) => ({
+      blockOpacity: prev.isCustomOpacity
+        ? prev.blockOpacity
+        : getDefaultBlockOpacity(styleTheme),
+      isCustomOpacity: prev.isCustomOpacity,
+      blockGlare: prev.isCustomGlare
+        ? prev.blockGlare
+        : getDefaultBlockGlare(styleTheme),
+      isCustomGlare: prev.isCustomGlare,
+    }));
   }, [styleTheme, theme]);
+
+  useEffect(() => {
+    applyBlockAppearanceToDom(blockAppearance, styleTheme);
+  }, [blockAppearance, styleTheme]);
 
   useEffect(() => {
     applyBackgroundSettingsToDom(bgImage, bgOpacity);
@@ -602,6 +635,75 @@ export default function App() {
                 ? {
                     ...prev,
                     reviews: (prev.reviews || []).filter((r) => r.id !== payload.id),
+                  }
+                : prev
+            );
+          } else if (msg.event === 'subscription-plan:updated') {
+            const plan = msg.payload as SubscriptionPlan;
+            setData((prev) => {
+              if (!prev) return prev;
+              const viewerRole = activeUser?.role;
+              const isViewerClientOrTrainer = viewerRole === 'client' || viewerRole === 'trainer';
+              if (isViewerClientOrTrainer && !plan.active) {
+                return {
+                  ...prev,
+                  subscriptionPlans: prev.subscriptionPlans.filter((p) => p.id !== plan.id),
+                };
+              }
+              const exists = prev.subscriptionPlans.some((p) => p.id === plan.id);
+              return {
+                ...prev,
+                subscriptionPlans: exists
+                  ? prev.subscriptionPlans.map((p) => (p.id === plan.id ? plan : p))
+                  : [...prev.subscriptionPlans, plan],
+              };
+            });
+          } else if (msg.event === 'subscription-plan:deleted') {
+            const payload = msg.payload as { id?: string };
+            if (!payload.id) return;
+            setData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    subscriptionPlans: prev.subscriptionPlans.filter((p) => p.id !== payload.id),
+                  }
+                : prev
+            );
+          } else if (msg.event === 'client-subscription:created') {
+            const sub = msg.payload as ClientSubscription;
+            setData((prev) => {
+              if (!prev) return prev;
+              if (activeUser?.role === 'client') {
+                const myClientId = prev.clients[0]?.id;
+                if (myClientId && sub.clientId !== myClientId) return prev;
+              }
+              if (prev.clientSubscriptions.some((s) => s.id === sub.id)) return prev;
+              return { ...prev, clientSubscriptions: [sub, ...prev.clientSubscriptions] };
+            });
+          } else if (msg.event === 'client-subscription:updated') {
+            const sub = msg.payload as ClientSubscription;
+            setData((prev) => {
+              if (!prev) return prev;
+              if (activeUser?.role === 'client') {
+                const myClientId = prev.clients[0]?.id;
+                if (myClientId && sub.clientId !== myClientId) return prev;
+              }
+              const exists = prev.clientSubscriptions.some((s) => s.id === sub.id);
+              return {
+                ...prev,
+                clientSubscriptions: exists
+                  ? prev.clientSubscriptions.map((s) => (s.id === sub.id ? sub : s))
+                  : [sub, ...prev.clientSubscriptions],
+              };
+            });
+          } else if (msg.event === 'client-subscription:deleted') {
+            const payload = msg.payload as { id?: string };
+            if (!payload.id) return;
+            setData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    clientSubscriptions: prev.clientSubscriptions.filter((s) => s.id !== payload.id),
                   }
                 : prev
             );
@@ -1005,9 +1107,37 @@ export default function App() {
     [data?.messengerMessages]
   );
 
+  const unreadLegalCount = useMemo(
+    () =>
+      (data?.legalAcceptances || []).filter(
+        (r) => r.ownerNotificationStatus !== 'read_by_owner'
+      ).length,
+    [data?.legalAcceptances]
+  );
+
+  const isOwnerAdminPreview = Boolean(currentUser?.role === 'owner' && ownerAdminMode);
+
+  const effectiveStudioId = useMemo(() => {
+    if (!isOwnerAdminPreview) return selectedStudioId;
+    if (selectedStudioId !== 'all' && data?.studios.some((s) => s.id === selectedStudioId)) {
+      return selectedStudioId;
+    }
+    return currentUser?.studioId || data?.studios[0]?.id || 'all';
+  }, [isOwnerAdminPreview, selectedStudioId, data?.studios, currentUser?.studioId]);
+
+  const effectiveUser = useMemo<UserAccount | null>(() => {
+    if (!currentUser) return null;
+    if (!isOwnerAdminPreview) return currentUser;
+    return {
+      ...currentUser,
+      role: 'admin',
+      studioId: effectiveStudioId === 'all' ? currentUser.studioId ?? null : effectiveStudioId,
+    };
+  }, [currentUser, isOwnerAdminPreview, effectiveStudioId]);
+
   const navItems = useMemo(() => {
-    if (!currentUser) return [];
-    const role = currentUser.role;
+    if (!effectiveUser) return [];
+    const role = effectiveUser.role;
     const all: {
       id: NavTab;
       label: string;
@@ -1058,17 +1188,31 @@ export default function App() {
         roles: ['owner'],
       },
       { id: 'client_portal', label: 'Кабинет клиента (PWA)', icon: Smartphone, roles: ['client', 'owner'] },
+      {
+        id: 'faq',
+        label: 'FAQ и инструкция',
+        dividerBefore: true,
+        icon: HelpCircle,
+        roles: ['owner', 'admin', 'trainer', 'client'],
+      },
+      {
+        id: 'legal_docs',
+        label: 'Юридические соглашения',
+        badge: role === 'owner' && unreadLegalCount > 0 ? unreadLegalCount : undefined,
+        icon: Scale,
+        roles: ['owner', 'admin', 'trainer', 'client'],
+      },
     ];
     return all.filter((item) => item.roles.includes(role));
-  }, [currentUser, unreadMessagesCount]);
+  }, [effectiveUser, unreadMessagesCount, unreadLegalCount]);
 
   // Enforce strict role boundaries on activeTab
   useEffect(() => {
-    if (!currentUser) return;
+    if (!effectiveUser) return;
     if (!navItems.some((n) => n.id === activeTab)) {
-      setActiveTab(ROLE_DEFAULT_TAB[currentUser.role]);
+      setActiveTab(ROLE_DEFAULT_TAB[effectiveUser.role]);
     }
-  }, [currentUser, navItems, activeTab]);
+  }, [effectiveUser, navItems, activeTab]);
 
   if (publicBookingMode) {
     return (
@@ -1091,7 +1235,7 @@ export default function App() {
     );
   }
 
-  if (!currentUser || !data) {
+  if (!currentUser || !data || !effectiveUser) {
     return (
       <LoginView
         sessionNotice={sessionNotice}
@@ -1124,11 +1268,11 @@ export default function App() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-[264px] shrink-0 st-surface border-r st-border flex flex-col justify-between transition-all duration-200 ${
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-[264px] shrink-0 st-surface border-r st-border flex flex-col transition-all duration-200 ${
           sidebarCollapsed ? 'lg:w-[68px]' : 'lg:w-[264px]'
         } ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
-        <div className="flex flex-col flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="flex flex-col overflow-y-auto overflow-x-hidden">
           {/* Brand */}
           <div
             className={`h-14 border-b st-border flex items-center shrink-0 gap-2 ${
@@ -1178,17 +1322,36 @@ export default function App() {
             </button>
           </div>
 
-          {/* Owner Mode Switch (Owner can perform Admin role) */}
+          {/* Owner Mode Switch (Owner can preview Studio Admin role) */}
           {currentUser.role === 'owner' && (
-            <div className={`pt-3 ${sidebarCollapsed ? 'px-3 lg:px-2' : 'px-4'}`}>
+            <div className={`pt-3 space-y-2 ${sidebarCollapsed ? 'px-3 lg:px-2' : 'px-4'}`}>
               <button
                 type="button"
-                title={ownerAdminMode ? 'Режим: Администратор студии' : 'Режим: Владелец сети'}
+                title={
+                  ownerAdminMode
+                    ? 'Предпросмотр: Администратор студии (нажмите для возврата в режим Владельца)'
+                    : 'Режим: Владелец сети (нажмите для предпросмотра режима Администратора студии)'
+                }
                 onClick={() => {
                   const next = !ownerAdminMode;
                   setOwnerAdminMode(next);
-                  if (next) setActiveTab('schedule');
-                  else setActiveTab('overview');
+                  if (next) {
+                    if (
+                      selectedStudioId === 'all' ||
+                      !data.studios.some((s) => s.id === selectedStudioId)
+                    ) {
+                      const fallbackStudio =
+                        currentUser.studioId &&
+                        data.studios.some((s) => s.id === currentUser.studioId)
+                          ? currentUser.studioId
+                          : data.studios[0]?.id;
+                      if (fallbackStudio) setSelectedStudioId(fallbackStudio);
+                    }
+                    setActiveTab('schedule');
+                  } else {
+                    setSelectedStudioId('all');
+                    setActiveTab('overview');
+                  }
                 }}
                 className={`w-full py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
                   sidebarCollapsed ? 'px-3 lg:px-0 lg:text-center' : 'px-3 text-left'
@@ -1207,11 +1370,34 @@ export default function App() {
                   </span>
                 )}
               </button>
+
+              {ownerAdminMode && !sidebarCollapsed && data.studios.length > 0 && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="owner-admin-preview-studio"
+                    className="block text-[10px] font-medium st-muted px-0.5"
+                  >
+                    Студия предпросмотра:
+                  </label>
+                  <select
+                    id="owner-admin-preview-studio"
+                    value={effectiveStudioId}
+                    onChange={(e) => setSelectedStudioId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border st-border st-surface text-xs font-medium focus:outline-none cursor-pointer"
+                  >
+                    {data.studios.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name} ({st.city})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           )}
 
           {/* Menu Tabs */}
-          <nav className={`p-3 space-y-1 flex-1 ${sidebarCollapsed ? 'lg:px-2' : ''}`}>
+          <nav className={`p-3 space-y-1 ${sidebarCollapsed ? 'lg:px-2' : ''}`}>
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -1249,72 +1435,59 @@ export default function App() {
               );
             })}
           </nav>
-        </div>
 
-        {/* Profile Footer */}
-        <div className={`p-3 border-t st-border space-y-2 shrink-0 ${sidebarCollapsed ? 'lg:px-2' : ''}`}>
-          <div
-            className={`px-2 py-1.5 flex items-center gap-2.5 ${
-              sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
-            }`}
-          >
+          {/* Profile & Actions (placed right below FAQ & Legal menu block) */}
+          <div className={`p-3 border-t st-border space-y-2 shrink-0 ${sidebarCollapsed ? 'lg:px-2' : ''}`}>
             <div
-              title={`${currentUser.name} (${ROLE_TITLES[currentUser.role]})`}
-              className="w-8 h-8 rounded-full st-accent-bg flex items-center justify-center text-xs font-bold shrink-0"
+              className={`px-2 py-1.5 flex items-center gap-2.5 ${
+                sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+              }`}
             >
-              {currentUser.avatarInitials}
-            </div>
-            <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-              <div className="text-xs font-semibold truncate">{currentUser.name}</div>
-              <div className="text-[11px] st-muted truncate">
-                {ROLE_TITLES[currentUser.role]}
+              <div
+                title={`${currentUser.name} (${
+                  isOwnerAdminPreview ? 'Администратор (предпросмотр)' : ROLE_TITLES[currentUser.role]
+                })`}
+                className="shrink-0"
+              >
+                <ClientAvatar
+                  name={currentUser.name}
+                  avatarUrl={
+                    currentUser.avatarUrl ||
+                    (currentUser.role === 'client' ? data?.clients[0]?.avatarUrl : undefined) ||
+                    currentUser.trainerProfile?.photoUrl
+                  }
+                  size="xs"
+                  className="w-8 h-8"
+                />
+              </div>
+              <div className={`min-w-0 flex-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                <div className="text-xs font-semibold truncate">{currentUser.name}</div>
+                <div className="text-[11px] st-muted truncate">
+                  {isOwnerAdminPreview ? 'Администратор (предпросмотр)' : ROLE_TITLES[currentUser.role]}
+                </div>
               </div>
             </div>
-          </div>
 
-          <button
-            type="button"
-            title="Юридические соглашения и конфиденциальность"
-            onClick={() => {
-              setShowLegalModal(true);
-              setMobileMenuOpen(false);
-            }}
-            className="w-full flex items-center justify-between gap-2 py-2 px-2.5 rounded-lg border st-border st-surface-muted text-xs font-medium hover:opacity-90 cursor-pointer"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <Scale className="w-3.5 h-3.5 st-accent-text shrink-0" />
-              <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                Юридические соглашения
-              </span>
-            </span>
-            {!sidebarCollapsed && currentUser.role !== 'owner' && (
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  currentUser.legalAcceptedAt ? 'bg-emerald-500' : 'bg-amber-500'
-                }`}
-              />
-            )}
-          </button>
-
-          <div className={`grid grid-cols-2 gap-1.5 ${sidebarCollapsed ? 'lg:grid-cols-1' : ''}`}>
-            <button
-              type="button"
-              title="Настройки"
-              onClick={() => setShowSettings(true)}
-              className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer"
-            >
-              <Settings className="w-3.5 h-3.5 shrink-0" />
-              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Настройки</span>
-            </button>
-            <button
-              type="button"
-              title="Выйти"
-              onClick={handleLogout}
-              className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border st-border text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Выйти</span>
-            </button>
+            <div className={`grid grid-cols-2 gap-1.5 ${sidebarCollapsed ? 'lg:grid-cols-1' : ''}`}>
+              <button
+                type="button"
+                title="Настройки"
+                onClick={() => setShowSettings(true)}
+                className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Настройки</span>
+              </button>
+              <button
+                type="button"
+                title="Выйти"
+                onClick={handleLogout}
+                className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border st-border text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Выйти</span>
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -1457,9 +1630,9 @@ export default function App() {
 
           {activeTab === 'overview' && (
             <OverviewAnalyticsView
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               studios={data.studios}
-              selectedStudioId={selectedStudioId}
+              selectedStudioId={effectiveStudioId}
               onSelectStudio={setSelectedStudioId}
               users={data.users}
               bookings={data.bookings}
@@ -1468,31 +1641,6 @@ export default function App() {
               services={data.services}
               reviews={data.reviews || []}
               brandAbout={data.brandAbout}
-              legalAcceptances={data.legalAcceptances || []}
-              onLegalAccepted={({ user, record }) => {
-                setCurrentUser(user);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        users: prev.users.map((u) => (u.id === user.id ? user : u)),
-                        legalAcceptances: [record, ...(prev.legalAcceptances || [])],
-                      }
-                    : prev
-                );
-              }}
-              onLegalMarkedRead={(rec) =>
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        legalAcceptances: (prev.legalAcceptances || []).map((r) =>
-                          r.id === rec.id ? rec : r
-                        ),
-                      }
-                    : prev
-                )
-              }
               onBrandAboutUpdated={(ba) => {
                 setPublicBrandAbout(ba);
                 setData((prev) => (prev ? { ...prev, brandAbout: ba } : prev));
@@ -1533,28 +1681,15 @@ export default function App() {
 
           {activeTab === 'schedule' && (
             <ScheduleBookingsView
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               studios={data.studios}
-              selectedStudioId={selectedStudioId}
+              selectedStudioId={effectiveStudioId}
               users={data.users}
               clients={data.clients}
               services={data.services}
               bookings={data.bookings}
               schedules={data.schedules}
               reviews={data.reviews || []}
-              brandName={data.brandAbout?.brandName}
-              onLegalAccepted={({ user, record }) => {
-                setCurrentUser(user);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        users: prev.users.map((u) => (u.id === user.id ? user : u)),
-                        legalAcceptances: [record, ...(prev.legalAcceptances || [])],
-                      }
-                    : prev
-                );
-              }}
               onBookingCreated={(bk) =>
                 setData((prev) =>
                   prev && !prev.bookings.some((x) => x.id === bk.id)
@@ -1606,13 +1741,15 @@ export default function App() {
                 setActiveBookingForSession(bk);
                 setActiveTab('session');
               }}
+              initialBookingClientRequest={scheduleBookingPrefill}
+              onBookingClientRequestConsumed={() => setScheduleBookingPrefill(null)}
             />
           )}
 
-          {(activeTab === 'session' || activeSessionBanner.active) && currentUser.role !== 'client' && (
+          {(activeTab === 'session' || activeSessionBanner.active) && effectiveUser.role !== 'client' && (
             <div className={activeTab === 'session' ? 'lg:h-full' : 'hidden'}>
               <LiveTrainingSessionView
-                currentUser={currentUser}
+                currentUser={effectiveUser}
                 users={data.users}
                 studios={data.studios}
                 clients={data.clients}
@@ -1646,9 +1783,9 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'exercises' && currentUser.role !== 'client' && (
+          {activeTab === 'exercises' && effectiveUser.role !== 'client' && (
             <ExercisesLibraryView
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               exercises={data.exercises}
               programs={data.programs}
               clients={data.clients}
@@ -1725,12 +1862,12 @@ export default function App() {
           {activeTab === 'clients' && (
             <ClientsDatabaseView
               studios={data.studios}
-              selectedStudioId={selectedStudioId}
+              selectedStudioId={effectiveStudioId}
               clients={data.clients}
               sessions={data.sessions}
               clientSubscriptions={data.clientSubscriptions}
               users={data.users}
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               scaleDevice={data.equipment.find((d) => d.type === 'xiaomi_scale')}
               onDeviceUpdated={(dev) =>
                 setData((prev) =>
@@ -1741,6 +1878,28 @@ export default function App() {
               }
               onClientAdded={(cl) =>
                 setData((prev) => (prev ? { ...prev, clients: [cl, ...prev.clients] } : prev))
+              }
+              onSubscriptionUpdated={(sub) =>
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        clientSubscriptions: prev.clientSubscriptions.map((s) =>
+                          s.id === sub.id ? sub : s
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onSubscriptionDeleted={(id) =>
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        clientSubscriptions: prev.clientSubscriptions.filter((s) => s.id !== id),
+                      }
+                    : prev
+                )
               }
               onClientUpdated={(cl) =>
                 setData((prev) =>
@@ -1840,6 +1999,10 @@ export default function App() {
                   });
                 }
                 setActiveTab('session');
+              }}
+              onBookClient={(cl) => {
+                setScheduleBookingPrefill({ clientId: cl.id, nonce: Date.now() });
+                setActiveTab('schedule');
               }}
             />
           )}
@@ -1951,7 +2114,7 @@ export default function App() {
 
           {activeTab === 'notifications' && (
             <NotificationsCenterView
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               studios={data.studios}
               clients={data.clients}
               bookings={data.bookings}
@@ -1962,32 +2125,6 @@ export default function App() {
               messagingSettings={data.messagingSettings}
               messengerMessages={data.messengerMessages || []}
               birthdayAutomationEnabled={data.birthdayAutomationEnabled}
-              legalAcceptances={data.legalAcceptances || []}
-              brandName={data.brandAbout?.brandName}
-              onLegalAccepted={({ user, record }) => {
-                setCurrentUser(user);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        users: prev.users.map((u) => (u.id === user.id ? user : u)),
-                        legalAcceptances: [record, ...(prev.legalAcceptances || [])],
-                      }
-                    : prev
-                );
-              }}
-              onLegalMarkedRead={(rec) =>
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        legalAcceptances: (prev.legalAcceptances || []).map((r) =>
-                          r.id === rec.id ? rec : r
-                        ),
-                      }
-                    : prev
-                )
-              }
               onBirthdayAutomationToggle={(enabled) =>
                 setData((prev) =>
                   prev ? { ...prev, birthdayAutomationEnabled: enabled } : prev
@@ -2034,10 +2171,10 @@ export default function App() {
           )}
 
           {(activeTab === 'trainer_portal' || activeTab.startsWith('trainer_')) &&
-            currentUser.role !== 'admin' &&
-            currentUser.role !== 'client' && (
+            effectiveUser.role !== 'admin' &&
+            effectiveUser.role !== 'client' && (
             <TrainerMobilePortalView
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               studios={data.studios}
               users={data.users}
               schedules={data.schedules}
@@ -2310,12 +2447,14 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'client_portal' && currentUser.role !== 'admin' && currentUser.role !== 'trainer' && (
+          {activeTab === 'client_portal' && effectiveUser.role !== 'admin' && effectiveUser.role !== 'trainer' && (
             <ClientMobilePortalView
-              currentUser={currentUser}
+              currentUser={effectiveUser}
               studios={data.studios}
               trainers={data.users.filter((u) => u.role === 'trainer')}
               services={data.services}
+              subscriptionPlans={data.subscriptionPlans}
+              promos={data.promos}
               client={data.clients[0]}
               bookings={data.bookings}
               sessions={data.sessions}
@@ -2334,6 +2473,16 @@ export default function App() {
               brandAbout={data.brandAbout}
               onBookingCreated={(bk) =>
                 setData((prev) => (prev ? { ...prev, bookings: [bk, ...prev.bookings] } : prev))
+              }
+              onSubscriptionPurchased={(sub) =>
+                setData((prev) => {
+                  if (!prev) return prev;
+                  if (prev.clientSubscriptions.some((s) => s.id === sub.id)) return prev;
+                  return {
+                    ...prev,
+                    clientSubscriptions: [sub, ...prev.clientSubscriptions],
+                  };
+                })
               }
               onMessengerMessageAdded={(mmsg) =>
                 setData((prev) => {
@@ -2386,6 +2535,66 @@ export default function App() {
                     : prev
                 );
               }}
+            />
+          )}
+
+          {activeTab === 'faq' && (
+            <FaqGuideView
+              currentUser={effectiveUser}
+              brandName={data.brandAbout?.brandName}
+              onNavigateTab={(tabId) => {
+                if (navItems.some((item) => item.id === tabId)) {
+                  setActiveTab(tabId as NavTab);
+                }
+              }}
+            />
+          )}
+
+          {activeTab === 'legal_docs' && (
+            <LegalAgreementsTabView
+              currentUser={effectiveUser}
+              brandName={data.brandAbout?.brandName}
+              customDocuments={data.legalDocuments}
+              bundleVersion={data.legalBundleVersion}
+              legalAcceptances={data.legalAcceptances || []}
+              onLegalAccepted={({ user, record }) => {
+                setCurrentUser(user);
+                setLegalSuccessNotice(
+                  `Юридические соглашения приняты (${record.readConfirmedAt}). Подтверждение ознакомления отправлено владельцу студии.`
+                );
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        users: prev.users.map((u) => (u.id === user.id ? user : u)),
+                        legalAcceptances: [record, ...(prev.legalAcceptances || [])],
+                      }
+                    : prev
+                );
+              }}
+              onLegalMarkedRead={(rec) =>
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        legalAcceptances: (prev.legalAcceptances || []).map((r) =>
+                          r.id === rec.id ? rec : r
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onDocumentsUpdated={({ documents, bundleVersion }) =>
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        legalDocuments: documents,
+                        legalBundleVersion: bundleVersion,
+                      }
+                    : prev
+                )
+              }
             />
           )}
         </main>
@@ -2469,7 +2678,7 @@ export default function App() {
       {/* Profile & Appearance Settings Modal */}
       {showSettings && (
         <ProfileSettingsModal
-          currentUser={currentUser}
+          currentUser={effectiveUser}
           users={data.users}
           studios={data.studios}
           clientProfile={data.clients.find((c) => c.userId === currentUser.id)}
@@ -2478,10 +2687,37 @@ export default function App() {
           styleTheme={styleTheme}
           bgImage={bgImage}
           bgOpacity={bgOpacity}
+          blockOpacity={blockAppearance.blockOpacity}
+          blockGlare={blockAppearance.blockGlare}
+          isCustomBlockAppearance={
+            blockAppearance.isCustomOpacity || blockAppearance.isCustomGlare
+          }
           onToggleTheme={setTheme}
           onSelectStyleTheme={setStyleTheme}
           onChangeBgImage={setBgImage}
           onChangeBgOpacity={setBgOpacity}
+          onChangeBlockOpacity={(nextOpacity) =>
+            setBlockAppearance((prev) => ({
+              ...prev,
+              blockOpacity: clampBlockOpacity(nextOpacity, prev.blockOpacity),
+              isCustomOpacity: true,
+            }))
+          }
+          onToggleBlockGlare={(nextGlare) =>
+            setBlockAppearance((prev) => ({
+              ...prev,
+              blockGlare: nextGlare,
+              isCustomGlare: true,
+            }))
+          }
+          onResetBlockAppearance={() =>
+            setBlockAppearance({
+              blockOpacity: getDefaultBlockOpacity(styleTheme),
+              isCustomOpacity: false,
+              blockGlare: getDefaultBlockGlare(styleTheme),
+              isCustomGlare: false,
+            })
+          }
           onCurrentUserUpdated={(u) => {
             setCurrentUser(u);
             setData((prev) =>

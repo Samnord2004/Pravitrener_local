@@ -21,6 +21,8 @@ import {
   Loader2,
   Server,
   Smartphone,
+  Zap,
+  Play,
 } from 'lucide-react';
 import type {
   AnthropometryRecord,
@@ -30,6 +32,7 @@ import type {
   MyoBlueGuiConfig,
   NativeBluetoothProtocol,
   ScaleCalibrationConfig,
+  WinchControllerConfig,
 } from '../types';
 import { apiRequest } from '../utils/api';
 import {
@@ -66,6 +69,20 @@ import {
 } from '../utils/myoblueEngine';
 import { MyoBlueControlPanel } from './MyoBlueControlPanel';
 import { NativeBluetoothModal } from './NativeBluetoothModal';
+import { WinchControllerPanel } from './WinchControllerPanel';
+
+const DEFAULT_WINCH_CONTROLLER_CONFIG: WinchControllerConfig = {
+  testMode: true,
+  voltage: 220,
+  baudRate: 115200,
+  comPortHint: 'COM3 / /dev/ttyUSB0',
+  defaultMaxKg: 140,
+  defaultSpeedPct: 35,
+  rampRateKgPerSec: 12,
+  autoLock: true,
+  autoHold: false,
+  hardwareSafetyCutoutKg: 260,
+};
 
 interface EquipmentProps {
   equipment: EquipmentDevice[];
@@ -157,6 +174,9 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   const [cfgEmgBaseline, setCfgEmgBaseline] = useState(0);
   const [cfgMyoGui, setCfgMyoGui] = useState<MyoBlueGuiConfig>(DEFAULT_MYOBLUE_GUI_CONFIG);
   const [cfgScaleFactors, setCfgScaleFactors] = useState({ lh: 1, rh: 1, lf: 1, rf: 1 });
+  const [cfgWinchConfig, setCfgWinchConfig] = useState<WinchControllerConfig>(
+    DEFAULT_WINCH_CONTROLLER_CONFIG
+  );
   const [nativePickerState, setNativePickerState] = useState<{
     device: EquipmentDevice;
     bpCapture?: boolean;
@@ -187,12 +207,19 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         return <Scale className="w-5 h-5" />;
       case 'bp_b05':
         return <Gauge className="w-5 h-5" />;
+      case 'winch_controller':
+        return <Zap className="w-5 h-5" />;
     }
   };
 
   const handleConnect = async (
     dev: EquipmentDevice,
-    transportOverride?: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge',
+    transportOverride?:
+      | 'web_bluetooth'
+      | 'native_bluetooth'
+      | 'web_serial'
+      | 'websocket_bridge'
+      | 'virtual_test',
     acceptAllDevices?: boolean,
     nativeSel?: {
       deviceId: string;
@@ -611,15 +638,21 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
 
   const openDeviceConfig = (dev: EquipmentDevice) => {
     const hc = dev.hardwareConfig;
-    setCfgTransport(hc?.transport || 'web_bluetooth');
+    setCfgTransport(
+      hc?.transport || (dev.type === 'winch_controller' ? 'virtual_test' : 'web_bluetooth')
+    );
     setCfgNameFilter(hc?.deviceNameFilter || (dev.type === 'myoblue_emg' ? 'MYOblue' : ''));
-    setCfgBridgeUrl(hc?.bridgeUrl || 'ws://192.168.1.50:81');
+    setCfgBridgeUrl(
+      hc?.bridgeUrl ||
+        (dev.type === 'winch_controller' ? 'ws://192.168.1.55:82' : 'ws://192.168.1.50:81')
+    );
     setCfgBaudRate(hc?.serialBaudRate || (dev.type === 'myoblue_emg' ? 1000000 : 115200));
     setCfgAutoSync(hc?.autoSyncToCard ?? true);
     setCfgEmgGain(hc?.emgGain ?? 1.0);
     setCfgEmgBaseline(hc?.emgBaselineMv ?? 0);
     setCfgMyoGui(normalizeMyoBlueConfig(hc?.myoblueConfig || myoRt.config));
     setCfgScaleFactors(hc?.esp32ScaleFactors || { lh: 1, rh: 1, lf: 1, rf: 1 });
+    setCfgWinchConfig({ ...DEFAULT_WINCH_CONTROLLER_CONFIG, ...(hc?.winchConfig || {}) });
     setConfiguringDevice(dev);
   };
 
@@ -627,6 +660,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     e.preventDefault();
     if (!configuringDevice) return;
     const isMyo = configuringDevice.type === 'myoblue_emg';
+    const isWinch = configuringDevice.type === 'winch_controller';
     if (isMyo) {
       myoBlueRuntime.updateConfig(cfgMyoGui);
     }
@@ -643,6 +677,15 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
           emgGain: cfgEmgGain,
           emgBaselineMv: cfgEmgBaseline,
           ...(isMyo ? { myoblueConfig: cfgMyoGui } : {}),
+          ...(isWinch
+            ? {
+                winchConfig: {
+                  ...cfgWinchConfig,
+                  testMode: cfgTransport === 'virtual_test',
+                  baudRate: cfgBaudRate,
+                },
+              }
+            : {}),
           esp32ScaleFactors: cfgScaleFactors,
         },
       }),
@@ -660,6 +703,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
     if (type === 'myoblue_emg') return liveSensors.myoblue;
     if (type === 'wahoo_tickr') return liveSensors.wahoo;
     if (type === 'xiaomi_scale') return liveSensors.scale;
+    if (type === 'winch_controller') return liveSensors.winch;
     return liveSensors.bp;
   };
 
@@ -668,6 +712,10 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
   const liveBadgeTextFor = (dev: EquipmentDevice) => {
     if (dev.type === 'esp32_limbs' && liveSensors.esp32.streaming) {
       return `LIVE: ЛР ${liveSensors.esp32.lh} · ПР ${liveSensors.esp32.rh} · ЛН ${liveSensors.esp32.lf} · ПН ${liveSensors.esp32.rf} кг (Σ ${liveSensors.esp32.totalKg} кг)`;
+    }
+    if (dev.type === 'winch_controller' && liveSensors.winch.streaming) {
+      const tag = liveSensors.winch.virtualMode ? 'ТЕСТ 220В' : 'WIRE 220В';
+      return `${tag}: ${liveSensors.winch.tensionKg.toFixed(1)} кг · ${liveSensors.winch.motorHz.toFixed(1)} Гц · ${liveSensors.winch.driveState}`;
     }
     if (dev.type === 'myoblue_emg' && liveSensors.myoblue.streaming) {
       return `LIVE: CH1 ${liveSensors.myoblue.ch1Mv.toFixed(2)} мВ · CH2 ${liveSensors.myoblue.ch2Mv.toFixed(2)} мВ`;
@@ -1074,7 +1122,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-3 align-middle font-mono tabular-nums text-[11px] st-muted whitespace-nowrap">
-                      <span>{dev.batteryPct ? `${dev.batteryPct}%` : '—'}</span>
+                      <span>
+                        {dev.type === 'winch_controller'
+                          ? '220 В'
+                          : dev.batteryPct
+                          ? `${dev.batteryPct}%`
+                          : '—'}
+                      </span>
                       <span aria-hidden="true"> · </span>
                       <span>{dev.lastSyncAt ? dev.lastSyncAt.slice(11, 19) : '—'}</span>
                     </td>
@@ -1089,6 +1143,20 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                           >
                             <Unplug className="w-3 h-3" />
                             <span>Отключить</span>
+                          </button>
+                        ) : dev.type === 'winch_controller' ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleConnect(dev, 'virtual_test')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg st-accent-bg text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Play className="w-3 h-3" />
+                            )}
+                            <span>Вирт. тест</span>
                           </button>
                         ) : isReady ? (
                           <button
@@ -1314,85 +1382,158 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
-                  <div className="flex items-center gap-1.5 st-muted">
-                    <BatteryCharging className="w-4 h-4 text-emerald-600" />
-                    <span>Заряд: {dev.batteryPct ? `${dev.batteryPct}%` : '—'}</span>
+                {dev.type === 'winch_controller' && (
+                  <div className="p-3 rounded-lg st-surface-muted border st-border text-[11px] space-y-1">
+                    <div className="flex items-center justify-between font-medium">
+                      <span>Проводной контроллер лебёдки (ПЧ 220 В)</span>
+                      <span className="font-mono text-amber-700 dark:text-amber-300">
+                        {liveSensors.winch.streaming && !liveSensors.winch.virtualMode
+                          ? 'Проводной канал'
+                          : 'Виртуальный стенд'}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[10px] st-muted">
+                      Отсечка по умолч.: {dev.hardwareConfig?.winchConfig?.defaultMaxKg ?? 140} кг · Стоп-предел{' '}
+                      {dev.hardwareConfig?.winchConfig?.hardwareSafetyCutoutKg ?? 260} кг · {dev.hardwareConfig?.serialBaudRate || 115200} baud ({dev.hardwareConfig?.winchConfig?.comPortHint || 'COM / USB-C'})
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 st-muted">
-                    <Wifi className="w-4 h-4 st-accent-text" />
-                    <span>Сигнал: {dev.signalQualityPct ? `${dev.signalQualityPct}%` : '—'}</span>
+                )}
+
+                {dev.type === 'winch_controller' ? (
+                  <div className="grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
+                    <div className="flex items-center gap-1.5 st-muted">
+                      <Zap className="w-4 h-4 text-amber-500" />
+                      <span>Питание: 220 В AC</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 st-muted">
+                      <Usb className="w-4 h-4 st-accent-text" />
+                      <span>
+                        {isLive && !liveSensors.winch.virtualMode ? 'Проводной USB' : 'Вирт. / Проводной'}
+                      </span>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
+                    <div className="flex items-center gap-1.5 st-muted">
+                      <BatteryCharging className="w-4 h-4 text-emerald-600" />
+                      <span>Заряд: {dev.batteryPct ? `${dev.batteryPct}%` : '—'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 st-muted">
+                      <Wifi className="w-4 h-4 st-accent-text" />
+                      <span>Сигнал: {dev.signalQualityPct ? `${dev.signalQualityPct}%` : '—'}</span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-3 border-t st-border">
                 {!isLive ? (
-                  <>
-                    {isReady && (
+                  dev.type === 'winch_controller' ? (
+                    <>
                       <button
                         type="button"
-                        disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
-                        onClick={() => handleConnectCached(dev)}
+                        disabled={isBusy}
+                        onClick={() => handleConnect(dev, 'virtual_test')}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap"
                       >
                         {isBusy ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <Play className="w-3.5 h-3.5" />
                         )}
-                        <span>Подключить ({cachedName})</span>
+                        <span>Виртуальный тест</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
-                      onClick={() => setNativePickerState({ device: dev })}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                        isReady ? 'border st-border hover:opacity-85' : 'st-accent-bg'
-                      }`}
-                    >
-                      {!isReady && (isBusy || (dev.type === 'bp_b05' && bpBusy)) ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Smartphone className="w-3.5 h-3.5" />
-                      )}
-                      <span>Штатный BT (ПК / Телефон)</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
-                      onClick={() => handleConnect(dev, 'web_bluetooth', false)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <Bluetooth className="w-3.5 h-3.5 st-accent-text" />
-                      <span>Web BLE</span>
-                    </button>
-                    {(dev.type === 'wahoo_tickr' || dev.type === 'bp_b05' || dev.type === 'xiaomi_scale') && (
                       <button
                         type="button"
-                        disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
-                        title="Показать все ближайшие Bluetooth-устройства без фильтра"
-                        onClick={() => handleConnect(dev, 'web_bluetooth', true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer whitespace-nowrap"
+                        disabled={isBusy || !caps.webSerial}
+                        title={
+                          caps.webSerial
+                            ? 'Подключить реальный проводной контроллер по USB-C / RS-485'
+                            : 'Web Serial поддерживается в Chrome / Edge'
+                        }
+                        onClick={() => handleConnect(dev, 'web_serial')}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer disabled:opacity-45 whitespace-nowrap"
                       >
-                        <Bluetooth className="w-3.5 h-3.5 st-accent-text" />
-                        <span>Все BLE</span>
+                        <Usb className="w-3.5 h-3.5 st-accent-text" />
+                        <span>USB Serial (проводной)</span>
                       </button>
-                    )}
-                    {isReady && (
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleForgetCache(dev)}
-                        title="Очистить кэш IndexedDB для этого датчика"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs st-muted hover:opacity-85 cursor-pointer whitespace-nowrap"
+                        onClick={() => handleConnect(dev, 'websocket_bridge')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer whitespace-nowrap"
                       >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Забыть кэш</span>
+                        <Wifi className="w-3.5 h-3.5" />
+                        <span>LAN WS</span>
                       </button>
-                    )}
-                  </>
+                    </>
+                  ) : (
+                    <>
+                      {isReady && (
+                        <button
+                          type="button"
+                          disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                          onClick={() => handleConnectCached(dev)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Подключить ({cachedName})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                        onClick={() => setNativePickerState({ device: dev })}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                          isReady ? 'border st-border hover:opacity-85' : 'st-accent-bg'
+                        }`}
+                      >
+                        {!isReady && (isBusy || (dev.type === 'bp_b05' && bpBusy)) ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Smartphone className="w-3.5 h-3.5" />
+                        )}
+                        <span>Штатный BT (ПК / Телефон)</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                        onClick={() => handleConnect(dev, 'web_bluetooth', false)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <Bluetooth className="w-3.5 h-3.5 st-accent-text" />
+                        <span>Web BLE</span>
+                      </button>
+                      {(dev.type === 'wahoo_tickr' || dev.type === 'bp_b05' || dev.type === 'xiaomi_scale') && (
+                        <button
+                          type="button"
+                          disabled={isBusy || (dev.type === 'bp_b05' && bpBusy)}
+                          title="Показать все ближайшие Bluetooth-устройства без фильтра"
+                          onClick={() => handleConnect(dev, 'web_bluetooth', true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-85 cursor-pointer whitespace-nowrap"
+                        >
+                          <Bluetooth className="w-3.5 h-3.5 st-accent-text" />
+                          <span>Все BLE</span>
+                        </button>
+                      )}
+                      {isReady && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleForgetCache(dev)}
+                          title="Очистить кэш IndexedDB для этого датчика"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border text-xs st-muted hover:opacity-85 cursor-pointer whitespace-nowrap"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Забыть кэш</span>
+                        </button>
+                      )}
+                    </>
+                  )
                 ) : (
                   <button
                     type="button"
@@ -1500,6 +1641,13 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
         defaultExpanded={false}
       />
 
+      {/* 220V Winch Controller Test & Wired Integration Panel */}
+      <WinchControllerPanel
+        device={equipment.find((d) => d.type === 'winch_controller')}
+        onDeviceUpdated={onDeviceUpdated}
+        defaultExpanded={true}
+      />
+
       {/* Modal: Per-Device Connection & Sync Configuration */}
       {configuringDevice && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -1511,7 +1659,7 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
               <div className="flex items-center gap-2">
                 {iconFor(configuringDevice.type)}
                 <h3 className="font-display text-base font-semibold">
-                  Настройка датчика: {configuringDevice.name}
+                  Настройка устройства: {configuringDevice.name}
                 </h3>
               </div>
               <button
@@ -1531,47 +1679,73 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   onChange={(e) => setCfgTransport(e.target.value as HardwareDeviceConfig['transport'])}
                   className="w-full px-3 py-2 rounded-lg border st-border st-surface"
                 >
-                  <option value="native_bluetooth">Штатный Bluetooth ОС (ПК / Смартфон Android)</option>
-                  <option value="web_bluetooth">Web Bluetooth GATT (прямой BLE в Chrome/Edge)</option>
-                  {(configuringDevice.type === 'esp32_limbs' || configuringDevice.type === 'myoblue_emg') && (
-                    <option value="web_serial">USB-C / COM-порт (Web Serial API)</option>
+                  {configuringDevice.type === 'winch_controller' ? (
+                    <>
+                      <option value="virtual_test">Виртуальный тестовый контроллер (эмуляция ПЧ 220 В)</option>
+                      <option value="web_serial">Проводной USB-C / RS-485 COM-порт (Web Serial API)</option>
+                      <option value="websocket_bridge">Проводной LAN / Wi-Fi WebSocket шлюз</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="native_bluetooth">Штатный Bluetooth ОС (ПК / Смартфон Android)</option>
+                      <option value="web_bluetooth">Web Bluetooth GATT (прямой BLE в Chrome/Edge)</option>
+                      {(configuringDevice.type === 'esp32_limbs' || configuringDevice.type === 'myoblue_emg') && (
+                        <option value="web_serial">USB-C / COM-порт (Web Serial API)</option>
+                      )}
+                      <option value="websocket_bridge">Wi-Fi WebSocket / Локальный шлюз студии</option>
+                    </>
                   )}
-                  <option value="websocket_bridge">Wi-Fi WebSocket / Локальный шлюз студии</option>
                 </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium mb-1">Фильтр имени BLE (необяз.)</label>
-                  <input
-                    type="text"
-                    placeholder={
-                      configuringDevice.type === 'wahoo_tickr'
-                        ? 'Пусто или имя пульсометра'
-                        : configuringDevice.type === 'bp_b05'
-                        ? 'Пусто или имя тонометра'
-                        : configuringDevice.type === 'xiaomi_scale'
-                        ? 'Пусто или имя весов'
-                        : 'Напр. MYOblue'
-                    }
-                    value={cfgNameFilter}
-                    onChange={(e) => setCfgNameFilter(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border st-border st-surface font-mono"
-                  />
-                  {configuringDevice.type === 'wahoo_tickr' && (
-                    <p className="mt-1 text-[11px] st-muted">
-                      Оставьте пустым для автопоиска по профилю пульсометра (0x180D).
-                    </p>
-                  )}
-                  {configuringDevice.type === 'bp_b05' && (
-                    <p className="mt-1 text-[11px] st-muted">
-                      Оставьте пустым для автопоиска по профилю тонометра (0x1810).
-                    </p>
-                  )}
-                </div>
+                {configuringDevice.type === 'winch_controller' ? (
+                  <div>
+                    <label className="block font-medium mb-1">Интерфейс / COM-порт (подсказка)</label>
+                    <input
+                      type="text"
+                      placeholder="COM3 / /dev/ttyUSB0"
+                      value={cfgWinchConfig.comPortHint || ''}
+                      onChange={(e) =>
+                        setCfgWinchConfig((p) => ({ ...p, comPortHint: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-lg border st-border st-surface font-mono"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-medium mb-1">Фильтр имени BLE (необяз.)</label>
+                    <input
+                      type="text"
+                      placeholder={
+                        configuringDevice.type === 'wahoo_tickr'
+                          ? 'Пусто или имя пульсометра'
+                          : configuringDevice.type === 'bp_b05'
+                          ? 'Пусто или имя тонометра'
+                          : configuringDevice.type === 'xiaomi_scale'
+                          ? 'Пусто или имя весов'
+                          : 'Напр. MYOblue'
+                      }
+                      value={cfgNameFilter}
+                      onChange={(e) => setCfgNameFilter(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border st-border st-surface font-mono"
+                    />
+                    {configuringDevice.type === 'wahoo_tickr' && (
+                      <p className="mt-1 text-[11px] st-muted">
+                        Оставьте пустым для автопоиска по профилю пульсометра (0x180D).
+                      </p>
+                    )}
+                    {configuringDevice.type === 'bp_b05' && (
+                      <p className="mt-1 text-[11px] st-muted">
+                        Оставьте пустым для автопоиска по профилю тонометра (0x1810).
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {cfgTransport === 'websocket_bridge' ? (
                   <div>
-                    <label className="block font-medium mb-1">WebSocket адрес датчика</label>
+                    <label className="block font-medium mb-1">WebSocket адрес шлюза</label>
                     <input
                       type="text"
                       placeholder="ws://192.168.1.50:81"
@@ -1580,15 +1754,16 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                       className="w-full px-3 py-2 rounded-lg border st-border st-surface font-mono"
                     />
                   </div>
-                ) : cfgTransport === 'web_serial' ? (
+                ) : cfgTransport === 'web_serial' || configuringDevice.type === 'winch_controller' ? (
                   <div>
-                    <label className="block font-medium mb-1">Скорость UART (baud)</label>
+                    <label className="block font-medium mb-1">Скорость UART / RS-485 (baud)</label>
                     <select
                       value={cfgBaudRate}
                       onChange={(e) => setCfgBaudRate(Number(e.target.value))}
                       className="w-full px-3 py-2 rounded-lg border st-border st-surface font-mono"
                     >
-                      <option value={9600}>9600</option>
+                      <option value={9600}>9600 (Modbus RTU)</option>
+                      <option value={19200}>19200</option>
                       <option value={57600}>57600</option>
                       <option value={115200}>115200 (Стандартный)</option>
                       <option value={921600}>921600</option>
@@ -1609,6 +1784,79 @@ export const EquipmentHardwareView: React.FC<EquipmentProps> = ({
                   </div>
                 )}
               </div>
+
+              {configuringDevice.type === 'winch_controller' && (
+                <div className="p-3 rounded-lg st-surface-muted border st-border space-y-2">
+                  <div className="font-semibold">Параметры безопасности ПЧ 220 В и виртуального стенда</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Макс. по умолч. (кг)</label>
+                      <input
+                        type="number"
+                        min={20}
+                        max={300}
+                        value={cfgWinchConfig.defaultMaxKg}
+                        onChange={(e) =>
+                          setCfgWinchConfig((p) => ({
+                            ...p,
+                            defaultMaxKg: Number(e.target.value) || 140,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Отсечка ПЧ (кг)</label>
+                      <input
+                        type="number"
+                        min={50}
+                        max={500}
+                        value={cfgWinchConfig.hardwareSafetyCutoutKg}
+                        onChange={(e) =>
+                          setCfgWinchConfig((p) => ({
+                            ...p,
+                            hardwareSafetyCutoutKg: Number(e.target.value) || 260,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Скорость (%)</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={100}
+                        step={5}
+                        value={cfgWinchConfig.defaultSpeedPct}
+                        onChange={(e) =>
+                          setCfgWinchConfig((p) => ({
+                            ...p,
+                            defaultSpeedPct: Number(e.target.value) || 35,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] st-muted mb-0.5">Тест кг/сек</label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={50}
+                        value={cfgWinchConfig.rampRateKgPerSec}
+                        onChange={(e) =>
+                          setCfgWinchConfig((p) => ({
+                            ...p,
+                            rampRateKgPerSec: Number(e.target.value) || 12,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border st-border st-surface text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {configuringDevice.type === 'esp32_limbs' && (
                 <div className="p-3 rounded-lg st-surface-muted border st-border space-y-2">

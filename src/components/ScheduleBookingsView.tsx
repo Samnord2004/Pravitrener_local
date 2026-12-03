@@ -22,7 +22,6 @@ import type {
   Booking,
   BookingStatus,
   ClientProfile,
-  LegalAcceptanceRecord,
   PaymentStatus,
   RatingReview,
   ServiceItem,
@@ -33,7 +32,6 @@ import type {
 import { apiRequest } from '../utils/api';
 import { getRatingStats } from '../utils/reviews';
 import { RatingBadge } from './RatingStars';
-import { LegalAgreementsPanel } from './LegalAgreementsModal';
 import {
   formatStudioOpenHours,
   getStudioHoursBounds,
@@ -57,8 +55,6 @@ interface ScheduleProps {
   bookings: Booking[];
   schedules: TrainerSchedule[];
   reviews?: RatingReview[];
-  brandName?: string;
-  onLegalAccepted?: (res: { user: UserAccount; record: LegalAcceptanceRecord }) => void;
   onBookingCreated: (b: Booking) => void;
   onBookingUpdated: (b: Booking) => void;
   onBookingDeleted?: (id: string) => void;
@@ -67,6 +63,8 @@ interface ScheduleProps {
   onScheduleDeleted: (id: string) => void;
   onStudioUpdated?: (s: Studio) => void;
   onStartLiveSession: (booking: Booking) => void;
+  initialBookingClientRequest?: { clientId: string; nonce: number } | null;
+  onBookingClientRequestConsumed?: () => void;
 }
 
 const STATUS_LABELS: Record<
@@ -213,8 +211,6 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
   bookings,
   schedules,
   reviews = [],
-  brandName,
-  onLegalAccepted,
   onBookingCreated,
   onBookingUpdated,
   onBookingDeleted,
@@ -223,6 +219,8 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
   onScheduleDeleted,
   onStudioUpdated,
   onStartLiveSession,
+  initialBookingClientRequest,
+  onBookingClientRequestConsumed,
 }) => {
   const [viewMode, setViewMode] = useState<'week' | 'month' | 'list'>('week');
   const [calendarAnchor, setCalendarAnchor] = useState<Date>(() => new Date());
@@ -314,6 +312,27 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
 
   const canManageSchedule = currentUser.role === 'owner' || currentUser.role === 'admin';
   const todayIso = toIsoDate(new Date());
+
+  useEffect(() => {
+    if (!initialBookingClientRequest?.clientId) return;
+    const cl = clients.find((c) => c.id === initialBookingClientRequest.clientId);
+    if (!cl) return;
+    setBClientId(cl.id);
+    setBStudioId(
+      cl.studioId || (selectedStudioId !== 'all' ? selectedStudioId : studios[0]?.id || '')
+    );
+    if (cl.assignedTrainerId && trainers.some((t) => t.id === cl.assignedTrainerId)) {
+      setBTrainerId(cl.assignedTrainerId);
+    } else if (trainers[0]) {
+      setBTrainerId(trainers[0].id);
+    }
+    if (!bServiceId && services[0]) {
+      setBServiceId(services[0].id);
+    }
+    setBookingError('');
+    setShowNewBooking(true);
+    onBookingClientRequestConsumed?.();
+  }, [initialBookingClientRequest?.nonce]);
 
   const filteredBookings = useMemo(() => {
     return bookings
@@ -1813,15 +1832,6 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
           })}
         </div>
       </div>
-
-      {currentUser.role === 'admin' && (
-        <LegalAgreementsPanel
-          currentUser={currentUser}
-          brandName={brandName}
-          compact
-          onAccepted={onLegalAccepted}
-        />
-      )}
 
       {/* Modal: Expanded Booking Card & Real-time Editor */}
       {expandedBooking && (

@@ -5,6 +5,7 @@ import type {
   HardwareTransportMode,
   LiveHardwarePacket,
   NativeBluetoothProtocol,
+  WinchDriveState,
 } from '../types';
 import { apiRequest } from './api';
 import {
@@ -52,6 +53,14 @@ export interface CachedChannelMetadata {
   cachedWebBleDeviceId?: string;
   cachedReadingText?: string;
   lastConnectedAt?: string;
+}
+
+export interface WinchCommandLogEntry {
+  id: string;
+  ts: string;
+  dir: 'TX' | 'RX' | 'SIM';
+  payload: string;
+  transport: string;
 }
 
 export interface LiveSensorsSnapshot {
@@ -108,6 +117,26 @@ export interface LiveSensorsSnapshot {
     lastPacketAt?: string;
     source?: string;
   };
+  winch: CachedChannelMetadata & {
+    streaming: boolean;
+    virtualMode: boolean;
+    feedSessionTelemetry: boolean;
+    driveState: WinchDriveState;
+    tensionKg: number;
+    targetKg: number;
+    maxKg: number;
+    speedPct: number;
+    motorHz: number;
+    voltageV: 220;
+    autoLock: boolean;
+    autoHold: boolean;
+    ropeTravelCm: number;
+    hardwareCutoutKg: number;
+    lastCommand?: string;
+    commandLog: WinchCommandLogEntry[];
+    lastPacketAt?: string;
+    source?: string;
+  };
 }
 
 const initialSnapshot = (): LiveSensorsSnapshot => ({
@@ -116,6 +145,25 @@ const initialSnapshot = (): LiveSensorsSnapshot => ({
   wahoo: { streaming: false, ready: false, connectionState: 'disconnected', heartRateBpm: 0 },
   scale: { streaming: false, standby: false, ready: false, connectionState: 'disconnected', rawWeightKg: null, rawImpedanceOhm: null, stabilized: false },
   bp: { streaming: false, standby: false, ready: false, connectionState: 'disconnected', sys: null, dia: null, map: null, pulse: null },
+  winch: {
+    streaming: false,
+    ready: false,
+    connectionState: 'disconnected',
+    virtualMode: true,
+    feedSessionTelemetry: true,
+    driveState: 'IDLE',
+    tensionKg: 0,
+    targetKg: 80,
+    maxKg: 140,
+    speedPct: 35,
+    motorHz: 0,
+    voltageV: 220,
+    autoLock: true,
+    autoHold: false,
+    ropeTravelCm: 0,
+    hardwareCutoutKg: 260,
+    commandLog: [],
+  },
 });
 
 let snapshot: LiveSensorsSnapshot = initialSnapshot();
@@ -125,6 +173,20 @@ const listeners = new Set<(s: LiveSensorsSnapshot) => void>();
 const bpWaiters = new Set<(pkt: LiveHardwarePacket) => void>();
 let lastServerSyncAt: Record<string, number> = {};
 
+function appendWinchLog(dir: WinchCommandLogEntry['dir'], payload: string, transport: string) {
+  const entry: WinchCommandLogEntry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    ts: new Date().toTimeString().slice(0, 8),
+    dir,
+    payload,
+    transport,
+  };
+  snapshot.winch = {
+    ...snapshot.winch,
+    commandLog: [entry, ...snapshot.winch.commandLog].slice(0, 40),
+  };
+}
+
 function notifyListeners() {
   const copy: LiveSensorsSnapshot = {
     esp32: { ...snapshot.esp32 },
@@ -132,6 +194,7 @@ function notifyListeners() {
     wahoo: { ...snapshot.wahoo },
     scale: { ...snapshot.scale },
     bp: { ...snapshot.bp },
+    winch: { ...snapshot.winch, commandLog: [...snapshot.winch.commandLog] },
   };
   listeners.forEach((fn) => fn(copy));
 }
@@ -148,6 +211,17 @@ export function syncHardwareDeviceRegistry(equipment: EquipmentDevice[]) {
         myoBlueRuntime.updateConfig(dev.hardwareConfig.myoblueConfig, false);
       }
     }
+    if (dev.type === 'winch_controller' && dev.hardwareConfig?.winchConfig && !snapshot.winch.streaming) {
+      const wc = dev.hardwareConfig.winchConfig;
+      snapshot.winch = {
+        ...snapshot.winch,
+        maxKg: wc.defaultMaxKg ?? snapshot.winch.maxKg,
+        speedPct: wc.defaultSpeedPct ?? snapshot.winch.speedPct,
+        autoLock: wc.autoLock ?? snapshot.winch.autoLock,
+        autoHold: wc.autoHold ?? snapshot.winch.autoHold,
+        hardwareCutoutKg: wc.hardwareSafetyCutoutKg ?? snapshot.winch.hardwareCutoutKg,
+      };
+    }
   });
 }
 
@@ -156,6 +230,7 @@ function getSnapshotChannel(type: EquipmentType): CachedChannelMetadata & { stre
   if (type === 'myoblue_emg') return snapshot.myoblue;
   if (type === 'wahoo_tickr') return snapshot.wahoo;
   if (type === 'xiaomi_scale') return snapshot.scale;
+  if (type === 'winch_controller') return snapshot.winch;
   return snapshot.bp;
 }
 
@@ -182,6 +257,8 @@ function setChannelCacheMetadata(type: EquipmentType, patch: CachedChannelMetada
         ? { lastStatus: `Готов к работе (${patch.cachedDeviceName})` }
         : {}),
     };
+  } else if (type === 'winch_controller') {
+    snapshot.winch = { ...snapshot.winch, ...patch };
   }
 }
 
@@ -207,6 +284,8 @@ export function setHardwareConnectionStatus(
     snapshot.scale = { ...snapshot.scale, ...patch };
   } else if (type === 'bp_b05') {
     snapshot.bp = { ...snapshot.bp, ...patch };
+  } else if (type === 'winch_controller') {
+    snapshot.winch = { ...snapshot.winch, ...patch };
   }
   notifyListeners();
 }
@@ -247,6 +326,9 @@ export async function cacheSuccessfulBleConnection(params: {
   lastReadingText?: string;
 }): Promise<void> {
   const { device } = params;
+  if (params.transport === 'virtual_test') {
+    return;
+  }
   const entry: CachedBleDeviceState = {
     type: device.type,
     equipmentId: device.id,
@@ -442,6 +524,51 @@ export function ingestHardwarePacket(
     if (sys && dia && bpWaiters.size > 0) {
       bpWaiters.forEach((fn) => fn(packet));
     }
+  } else if (packet.type === 'winch_controller') {
+    const driveState = packet.winchState ?? snapshot.winch.driveState;
+    const tensionKg = Number((packet.winchTensionKg ?? snapshot.winch.tensionKg).toFixed(1));
+    const speedPct = packet.winchSpeedPct ?? snapshot.winch.speedPct;
+    const motorHz = Number((packet.winchMotorHz ?? snapshot.winch.motorHz).toFixed(1));
+    const ropeTravelCm = Number((packet.winchRopeTravelCm ?? snapshot.winch.ropeTravelCm).toFixed(1));
+    const targetKg = packet.winchTargetKg ?? snapshot.winch.targetKg;
+    const maxKg = packet.winchMaxKg ?? snapshot.winch.maxKg;
+    const stateRu =
+      driveState === 'UP'
+        ? 'Набор'
+        : driveState === 'DOWN'
+        ? 'Спуск'
+        : driveState === 'HOLD'
+        ? 'Автокорр.'
+        : driveState === 'LOCKED_WEIGHT'
+        ? 'Автоблок'
+        : driveState === 'FAST_DOWN'
+        ? 'Быстр.спуск'
+        : driveState === 'ESTOP'
+        ? 'E-STOP'
+        : 'Тормоз';
+    readingText = `${packet.source === 'virtual_test' ? 'ТЕСТ ' : ''}220В [${stateRu}] · ${tensionKg.toFixed(1)} кг · ${motorHz.toFixed(1)} Гц`;
+    snapshot.winch = {
+      ...snapshot.winch,
+      streaming: true,
+      ready: false,
+      connectionState: 'connected',
+      connectionError: undefined,
+      reconnectAttempt: 0,
+      virtualMode: packet.source === 'virtual_test',
+      driveState,
+      tensionKg,
+      speedPct,
+      motorHz,
+      ropeTravelCm,
+      targetKg,
+      maxKg,
+      lastStatus: readingText,
+      lastPacketAt: nowStr,
+      source: packet.source,
+    };
+    if (packet.source !== 'virtual_test') {
+      appendWinchLog('RX', readingText, packet.source);
+    }
   }
 
   notifyListeners();
@@ -457,10 +584,11 @@ export function ingestHardwarePacket(
   if (dev && readingText && onDeviceUpdated && packet.source !== 'http_bridge') {
     const lastTs = lastServerSyncAt[dev.id] || 0;
     const immediate = packet.type === 'xiaomi_scale' || packet.type === 'bp_b05';
+    const throttleMs = packet.source === 'virtual_test' ? 6000 : 4000;
     const effectiveBattPct =
       packet.batteryPct ??
       (packet.type === 'myoblue_emg' ? snapshot.myoblue.batteryPct : undefined);
-    if (immediate || Date.now() - lastTs > 4000) {
+    if (immediate || Date.now() - lastTs > throttleMs) {
       lastServerSyncAt[dev.id] = Date.now();
       apiRequest<EquipmentDevice>(`/api/equipment/${dev.id}`, {
         method: 'PATCH',
@@ -479,7 +607,12 @@ export function ingestHardwarePacket(
 
 export async function connectRealHardwareDevice(params: {
   device: EquipmentDevice;
-  transportOverride?: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge';
+  transportOverride?:
+    | 'web_bluetooth'
+    | 'native_bluetooth'
+    | 'web_serial'
+    | 'websocket_bridge'
+    | 'virtual_test';
   bridgeUrlOverride?: string;
   acceptAllDevices?: boolean;
   preferredWebBleDeviceId?: string;
@@ -684,7 +817,199 @@ export async function connectRealHardwareDevice(params: {
 
   let outcome: { result: BlePairResult; handle?: ActiveHardwareHandle };
 
-  if (transport === 'native_bluetooth') {
+  if (transport === 'virtual_test' || (device.type === 'winch_controller' && !params.transportOverride && device.hardwareConfig?.transport === 'virtual_test')) {
+    const wc = device.hardwareConfig?.winchConfig || {};
+    let simState: WinchDriveState = 'IDLE';
+    let simTensionKg = Number((snapshot.winch.tensionKg || 0).toFixed(1));
+    let simTargetKg = snapshot.winch.targetKg || 80;
+    let simMaxKg = wc.defaultMaxKg ?? snapshot.winch.maxKg ?? 140;
+    let simSpeedPct = wc.defaultSpeedPct ?? snapshot.winch.speedPct ?? 35;
+    let simAutoLock = wc.autoLock ?? snapshot.winch.autoLock ?? true;
+    let simAutoHold = wc.autoHold ?? false;
+    let simRopeTravelCm = Number((snapshot.winch.ropeTravelCm || 0).toFixed(1));
+    const rampKgPerSec = wc.rampRateKgPerSec ?? 12;
+    const hardwareCutoutKg = wc.hardwareSafetyCutoutKg ?? 260;
+
+    snapshot.winch = {
+      ...snapshot.winch,
+      virtualMode: true,
+      hardwareCutoutKg,
+      targetKg: simTargetKg,
+      maxKg: simMaxKg,
+      speedPct: simSpeedPct,
+      autoLock: simAutoLock,
+      autoHold: simAutoHold,
+      driveState: simState,
+      tensionKg: simTensionKg,
+      motorHz: 0,
+      ropeTravelCm: simRopeTravelCm,
+    };
+
+    const emitVirtualPacket = () => {
+      const motorHz =
+        simState === 'UP'
+          ? Number((10 + simSpeedPct * 0.4).toFixed(1))
+          : simState === 'DOWN'
+          ? Number((8 + simSpeedPct * 0.35).toFixed(1))
+          : simState === 'FAST_DOWN'
+          ? 50.0
+          : simState === 'HOLD' && Math.abs(simTargetKg - simTensionKg) > 1.2
+          ? Number((12 + simSpeedPct * 0.25).toFixed(1))
+          : 0;
+      ingestHardwarePacket(
+        {
+          type: 'winch_controller',
+          source: 'virtual_test',
+          timestamp: new Date().toISOString(),
+          deviceName: 'Виртуальный стенд ПЧ 220 В',
+          winchState: simState,
+          winchTensionKg: Number(simTensionKg.toFixed(1)),
+          winchSpeedPct: simSpeedPct,
+          winchMotorHz: motorHz,
+          winchRopeTravelCm: Number(simRopeTravelCm.toFixed(1)),
+          winchTargetKg: simTargetKg,
+          winchMaxKg: simMaxKg,
+        },
+        onDeviceUpdated
+      );
+    };
+
+    const dt = 0.2;
+    const simTimer = setInterval(() => {
+      const rate = Math.max(2, rampKgPerSec) * (simSpeedPct / 50);
+      const effectiveLimit = Math.min(simMaxKg, hardwareCutoutKg);
+      if (simState === 'UP') {
+        simTensionKg = Math.min(hardwareCutoutKg + 5, simTensionKg + rate * dt);
+        simRopeTravelCm = Number((simRopeTravelCm + 1.4 * (simSpeedPct / 50) * dt).toFixed(1));
+        if ((simAutoLock || simTensionKg >= hardwareCutoutKg) && simTensionKg >= effectiveLimit) {
+          simTensionKg = Number(effectiveLimit.toFixed(1));
+          simState = 'LOCKED_WEIGHT';
+          appendWinchLog(
+            'SIM',
+            `AUTO_LOCK: достигнут предел ${effectiveLimit} кг -> тормоз зафиксирован`,
+            'virtual_test'
+          );
+        }
+      } else if (simState === 'DOWN') {
+        simTensionKg = Math.max(0, simTensionKg - rate * 0.9 * dt);
+        simRopeTravelCm = Math.max(
+          0,
+          Number((simRopeTravelCm - 1.2 * (simSpeedPct / 50) * dt).toFixed(1))
+        );
+      } else if (simState === 'FAST_DOWN') {
+        const fastRate = Math.max(18, rate * 2.8);
+        simTensionKg = Math.max(0, simTensionKg - fastRate * dt);
+        simRopeTravelCm = Math.max(0, Number((simRopeTravelCm - 3.6 * dt).toFixed(1)));
+        if (simTensionKg <= 1.5) {
+          simTensionKg = 0;
+          simState = 'IDLE';
+          appendWinchLog('SIM', 'FAST_DOWN_DONE: стропы ослаблены (< 1.5 кг) -> IDLE', 'virtual_test');
+        }
+      } else if (simState === 'HOLD') {
+        if ((simAutoLock || simTensionKg >= hardwareCutoutKg) && simTensionKg > effectiveLimit) {
+          simState = 'LOCKED_WEIGHT';
+          simAutoHold = false;
+          appendWinchLog('SIM', `AUTO_LOCK: превышение предела ${effectiveLimit} кг -> LOCKED`, 'virtual_test');
+        } else {
+          const diff = simTargetKg - simTensionKg;
+          if (Math.abs(diff) > 1.2) {
+            const step = Math.sign(diff) * Math.min(Math.abs(diff), rate * 0.65 * dt);
+            simTensionKg = Math.max(0, simTensionKg + step);
+            simRopeTravelCm = Math.max(0, Number((simRopeTravelCm + Math.sign(diff) * 0.15).toFixed(1)));
+          }
+        }
+      }
+      emitVirtualPacket();
+    }, 200);
+
+    appendWinchLog('SIM', 'Виртуальный контроллер ПЧ 220 В запущен (200 мс тик)', 'virtual_test');
+
+    outcome = {
+      result: {
+        success: true,
+        deviceName: 'Виртуальный стенд ПЧ 220 В',
+        mode: 'virtual_test',
+        message: 'Виртуальный контроллер лебёдки 220 В запущен (тестовый режим активен).',
+      },
+      handle: {
+        disconnect: async () => {
+          clearInterval(simTimer);
+          appendWinchLog('SIM', 'Виртуальный контроллер остановлен', 'virtual_test');
+        },
+        sendCommand: async (rawCmd: string) => {
+          try {
+            const parsed = JSON.parse(rawCmd.trim()) as WinchControlCommand & {
+              action?: string;
+            };
+            if (parsed.cmd === 'PING') {
+              simTargetKg = parsed.targetKg;
+              simMaxKg = parsed.maxKg;
+              return;
+            }
+            if (parsed.cmd === 'WINCH_CONFIG') {
+              simTargetKg = parsed.targetKg;
+              simMaxKg = parsed.maxKg;
+              simAutoLock = parsed.autoLock;
+              simAutoHold = parsed.autoHold;
+              simSpeedPct = parsed.speedPct;
+              if (simAutoHold && simState !== 'ESTOP' && simState !== 'FAST_DOWN') {
+                simState = 'HOLD';
+              }
+              snapshot.winch = {
+                ...snapshot.winch,
+                targetKg: simTargetKg,
+                maxKg: simMaxKg,
+                autoLock: simAutoLock,
+                autoHold: simAutoHold,
+                speedPct: simSpeedPct,
+              };
+              emitVirtualPacket();
+              return;
+            }
+            if (parsed.cmd === 'WINCH_MOVE') {
+              simTargetKg = parsed.targetKg;
+              simMaxKg = parsed.maxKg;
+              simSpeedPct = parsed.speedPct;
+              const act = parsed.action;
+              if (act === 'ESTOP') {
+                simState = 'ESTOP';
+                simAutoHold = false;
+                appendWinchLog('SIM', 'ESTOP: питание ПЧ 220 В обесточено, тормоз закрыт', 'virtual_test');
+              } else if (act === 'RESET_ESTOP') {
+                simState = 'IDLE';
+                appendWinchLog('SIM', 'RESET_ESTOP: авария сброшена -> IDLE', 'virtual_test');
+              } else if (simState !== 'ESTOP') {
+                if (act === 'UP') {
+                  if (simAutoLock && simTensionKg >= Math.min(simMaxKg, hardwareCutoutKg)) {
+                    simState = 'LOCKED_WEIGHT';
+                    appendWinchLog('SIM', 'UP заблокирован автоблоком по целевому весу', 'virtual_test');
+                  } else {
+                    simState = 'UP';
+                  }
+                } else if (act === 'DOWN') {
+                  simState = 'DOWN';
+                } else if (act === 'FAST_DOWN') {
+                  simState = 'FAST_DOWN';
+                  simAutoHold = false;
+                } else if (act === 'HOLD') {
+                  simState = 'HOLD';
+                  simAutoHold = true;
+                } else if (act === 'LOCK_WEIGHT') {
+                  simState = 'LOCKED_WEIGHT';
+                } else {
+                  simState = 'IDLE';
+                  simAutoHold = false;
+                }
+              }
+              emitVirtualPacket();
+            }
+          } catch {
+            // ignore non-json test commands
+          }
+        },
+      },
+    };
+  } else if (transport === 'native_bluetooth') {
     const targetAddr =
       params.nativeAddress ||
       params.nativePort ||
@@ -975,7 +1300,13 @@ export async function hydrateBleDevicesFromCache(
         Boolean(dev.hardwareConfig?.nativeAddress) ||
         Boolean(dev.hardwareConfig?.transport);
 
-      if (!cached && dev.connected && hasConfigEvidence) {
+      if (
+        !cached &&
+        dev.connected &&
+        hasConfigEvidence &&
+        dev.hardwareConfig?.transport !== 'virtual_test' &&
+        dev.connectionMode !== 'virtual_test'
+      ) {
         const inferredTransport: Exclude<HardwareTransportMode, 'disconnected'> =
           dev.hardwareConfig?.transport ||
           (dev.connectionMode && dev.connectionMode !== 'disconnected'
@@ -1011,6 +1342,10 @@ export async function hydrateBleDevicesFromCache(
           ...(cached
             ? {
                 lastReadingText: `Готов к работе (${cached.deviceName})`,
+              }
+            : dev.type === 'winch_controller'
+            ? {
+                lastReadingText: 'Готов к виртуальному тестированию (ожидает запуска или проводного подключения)',
               }
             : {}),
         });
@@ -1103,6 +1438,7 @@ export async function clearAllCachedBleDevices(): Promise<void> {
     'wahoo_tickr',
     'xiaomi_scale',
     'bp_b05',
+    'winch_controller',
   ];
   types.forEach((t) => {
     const active = handles.has(t);
@@ -1303,6 +1639,8 @@ export function getHardwareConnectionStatus(
       ? liveSnap.wahoo
       : dev.type === 'xiaomi_scale'
       ? liveSnap.scale
+      : dev.type === 'winch_controller'
+      ? liveSnap.winch
       : liveSnap.bp;
 
   const isStandby =
@@ -1316,7 +1654,9 @@ export function getHardwareConnectionStatus(
     dev.hardwareConfig?.transport;
 
   const transportLabel =
-    transportCode === 'native_bluetooth'
+    transportCode === 'virtual_test'
+      ? 'Вирт. тест'
+      : transportCode === 'native_bluetooth'
       ? 'Штатный BT'
       : transportCode === 'web_serial'
       ? 'USB Serial'
@@ -1441,6 +1781,18 @@ function clearSnapshotChannel(type: EquipmentType, preserveCache = true) {
     snapshot.bp = preserveCache
       ? { ...base.bp, ...preserveCacheFields(snapshot.bp) }
       : base.bp;
+  } else if (type === 'winch_controller') {
+    snapshot.winch = {
+      ...base.winch,
+      feedSessionTelemetry: snapshot.winch.feedSessionTelemetry,
+      targetKg: snapshot.winch.targetKg,
+      maxKg: snapshot.winch.maxKg,
+      speedPct: snapshot.winch.speedPct,
+      autoLock: snapshot.winch.autoLock,
+      hardwareCutoutKg: snapshot.winch.hardwareCutoutKg,
+      commandLog: snapshot.winch.commandLog,
+      ...(preserveCache ? preserveCacheFields(snapshot.winch) : {}),
+    };
   }
 }
 
@@ -1563,12 +1915,89 @@ export type WinchControlCommand =
 export async function sendEsp32WinchCommand(
   payload: WinchControlCommand
 ): Promise<{ sent: boolean; transport?: string }> {
-  const handle = handles.get('esp32_limbs');
-  if (!handle?.sendCommand) {
+  const winchHandle = handles.get('winch_controller');
+  const esp32Handle = handles.get('esp32_limbs');
+  const rawJson = JSON.stringify(payload);
+  const transportUsed = snapshot.winch.source || snapshot.esp32.source || 'none';
+
+  if (payload.cmd !== 'PING') {
+    snapshot.winch = {
+      ...snapshot.winch,
+      lastCommand: rawJson,
+      ...(payload.cmd === 'WINCH_CONFIG'
+        ? {
+            targetKg: payload.targetKg,
+            maxKg: payload.maxKg,
+            autoLock: payload.autoLock,
+            autoHold: payload.autoHold,
+            speedPct: payload.speedPct,
+          }
+        : {
+            targetKg: payload.targetKg,
+            maxKg: payload.maxKg,
+            speedPct: payload.speedPct,
+          }),
+    };
+    if (winchHandle || esp32Handle) {
+      appendWinchLog('TX', rawJson, transportUsed);
+    }
+    notifyListeners();
+  }
+
+  let sent = false;
+  if (winchHandle?.sendCommand) {
+    await winchHandle.sendCommand(`${rawJson}\n`);
+    sent = true;
+  }
+  if (esp32Handle?.sendCommand) {
+    await esp32Handle.sendCommand(`${rawJson}\n`);
+    sent = true;
+  }
+  if (!sent) {
     return { sent: false };
   }
-  await handle.sendCommand(`${JSON.stringify(payload)}\n`);
-  return { sent: true, transport: snapshot.esp32.source || 'esp32' };
+  return {
+    sent: true,
+    transport: winchHandle ? snapshot.winch.source || 'winch_controller' : snapshot.esp32.source || 'esp32',
+  };
+}
+
+export function setVirtualWinchFeedSessionTelemetry(enabled: boolean) {
+  snapshot.winch = {
+    ...snapshot.winch,
+    feedSessionTelemetry: enabled,
+  };
+  notifyListeners();
+}
+
+export function resetVirtualWinchTest() {
+  snapshot.winch = {
+    ...snapshot.winch,
+    tensionKg: 0,
+    ropeTravelCm: 0,
+    motorHz: 0,
+    driveState: 'IDLE',
+    autoHold: false,
+  };
+  if (handles.has('winch_controller') && snapshot.winch.virtualMode) {
+    void sendEsp32WinchCommand({
+      cmd: 'WINCH_MOVE',
+      action: 'STOP',
+      targetKg: snapshot.winch.targetKg,
+      maxKg: snapshot.winch.maxKg,
+      speedPct: snapshot.winch.speedPct,
+    });
+  }
+  appendWinchLog('SIM', 'Сброс тестового натяжения в 0.0 кг', 'virtual_test');
+  notifyListeners();
+}
+
+export function clearWinchCommandLog() {
+  snapshot.winch = {
+    ...snapshot.winch,
+    commandLog: [],
+  };
+  notifyListeners();
 }
 
 export function getLiveSensorsSnapshot(): LiveSensorsSnapshot {

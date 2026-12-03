@@ -415,6 +415,13 @@ export function getDb(): StudioDatabase {
           }
           return d;
         });
+        if (!parsed.equipment.some((d) => d.type === 'winch_controller')) {
+          const winchSeed = seedMap.get('winch_controller');
+          if (winchSeed) {
+            parsed.equipment.push(winchSeed);
+            saveDb(parsed);
+          }
+        }
       }
       if (Array.isArray(parsed.templates) && !parsed.templates.some((t) => t.trigger === 'birthday')) {
         parsed.templates.push({

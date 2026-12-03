@@ -3,6 +3,7 @@ import type {
   LiveHardwarePacket,
   NativeBluetoothDeviceInfo,
   NativeBluetoothProtocol,
+  WinchDriveState,
 } from '../types';
 import { apiRequest } from './api';
 import { parseMiScale2Packet } from './miScale2';
@@ -183,7 +184,12 @@ export interface BlePairResult {
   cancelled?: boolean;
   deviceName?: string;
   webBleDeviceId?: string;
-  mode: 'web_bluetooth' | 'native_bluetooth' | 'web_serial' | 'websocket_bridge';
+  mode:
+    | 'web_bluetooth'
+    | 'native_bluetooth'
+    | 'web_serial'
+    | 'websocket_bridge'
+    | 'virtual_test';
   batteryPct?: number;
   discoveredServices?: string[];
   message: string;
@@ -235,6 +241,7 @@ const SERVICE_UUIDS: Record<EquipmentType, (number | string)[]> = {
   xiaomi_scale: [0x181b, 0x181d, 0x180f, 0x180a, 0x1805, MI_SCALE_CUSTOM_CHAR, OKOK_SCALE_SERVICE],
   myoblue_emg: [NORDIC_UART_SERVICE, 0xffe0, 0xfff0, 0x180f, 0x180a],
   esp32_limbs: [ESP32_CUSTOM_WEIGHT_SERVICE, 0x181c, 0xffe0, NORDIC_UART_SERVICE, 0x180f],
+  winch_controller: [],
 };
 
 interface GattCharacteristicLike {
@@ -1818,10 +1825,72 @@ export async function connectEsp32WebSerial(params: {
     const baudRate = params.baudRate || (deviceType === 'myoblue_emg' ? 1000000 : 115200);
     await port.open({ baudRate });
     const info = port.getInfo?.();
-    const labelPrefix = deviceType === 'myoblue_emg' ? 'USB MYOblue Приёмник' : 'USB Тензодатчики';
+    const labelPrefix =
+      deviceType === 'myoblue_emg'
+        ? 'USB MYOblue Приёмник'
+        : deviceType === 'winch_controller'
+        ? 'Проводной контроллер лебёдки (USB/RS-485)'
+        : 'USB Тензодатчики';
     const label = info?.usbVendorId
       ? `${labelPrefix} (${info.usbVendorId.toString(16)}:${(info.usbProductId || 0).toString(16)})`
       : `${labelPrefix} (${baudRate} baud)`;
+
+    const parseWiredWinchLine = (rawLine: string): Partial<LiveHardwarePacket> | null => {
+      const trim = rawLine.trim();
+      if (!trim) return null;
+      if (trim.startsWith('{')) {
+        try {
+          const obj = JSON.parse(trim) as Record<string, unknown>;
+          const rawState = String(obj.winchState ?? obj.state ?? 'IDLE').toUpperCase();
+          const validStates: WinchDriveState[] = [
+            'IDLE',
+            'UP',
+            'DOWN',
+            'HOLD',
+            'LOCKED_WEIGHT',
+            'FAST_DOWN',
+            'ESTOP',
+          ];
+          const winchState = (validStates.includes(rawState as WinchDriveState)
+            ? rawState
+            : 'IDLE') as WinchDriveState;
+          const tensionRaw = obj.winchTensionKg ?? obj.tensionKg ?? obj.kg ?? obj.loadKg;
+          const speedRaw = obj.winchSpeedPct ?? obj.speedPct;
+          const hzRaw = obj.winchMotorHz ?? obj.motorHz ?? obj.hz;
+          const ropeRaw = obj.winchRopeTravelCm ?? obj.ropeCm;
+          const targetRaw = obj.winchTargetKg ?? obj.targetKg;
+          const maxRaw = obj.winchMaxKg ?? obj.maxKg;
+          return {
+            winchState,
+            ...(typeof tensionRaw === 'number' ? { winchTensionKg: tensionRaw } : {}),
+            ...(typeof speedRaw === 'number' ? { winchSpeedPct: speedRaw } : {}),
+            ...(typeof hzRaw === 'number' ? { winchMotorHz: hzRaw } : {}),
+            ...(typeof ropeRaw === 'number' ? { winchRopeTravelCm: ropeRaw } : {}),
+            ...(typeof targetRaw === 'number' ? { winchTargetKg: targetRaw } : {}),
+            ...(typeof maxRaw === 'number' ? { winchMaxKg: maxRaw } : {}),
+          };
+        } catch {
+          return null;
+        }
+      }
+      const kvState = trim.match(/STATE:([A-Z_]+)/i)?.[1]?.toUpperCase() as WinchDriveState | undefined;
+      const kvKg = trim.match(/(?:KG|TENSION|LOAD)[:=]\s*(-?\d+(?:\.\d+)?)/i)?.[1];
+      const kvHz = trim.match(/HZ[:=]\s*(\d+(?:\.\d+)?)/i)?.[1];
+      const kvRope = trim.match(/ROPE[:=]\s*(-?\d+(?:\.\d+)?)/i)?.[1];
+      if (kvState || kvKg || kvHz || kvRope) {
+        return {
+          ...(kvState ? { winchState: kvState } : {}),
+          ...(kvKg !== undefined ? { winchTensionKg: Number(kvKg) } : {}),
+          ...(kvHz !== undefined ? { winchMotorHz: Number(kvHz) } : {}),
+          ...(kvRope !== undefined ? { winchRopeTravelCm: Number(kvRope) } : {}),
+        };
+      }
+      const singleNum = Number(trim);
+      if (Number.isFinite(singleNum) && singleNum >= 0 && singleNum <= 5000) {
+        return { winchTensionKg: singleNum };
+      }
+      return null;
+    };
 
     let active = true;
     const reader = port.readable?.getReader();
@@ -1899,6 +1968,25 @@ export async function connectEsp32WebSerial(params: {
             continue;
           }
 
+          if (deviceType === 'winch_controller') {
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              const parsed = parseWiredWinchLine(line);
+              if (parsed) {
+                params.onPacket({
+                  type: 'winch_controller',
+                  source: 'web_serial',
+                  timestamp: new Date().toISOString(),
+                  deviceName: label,
+                  ...parsed,
+                });
+              }
+            }
+            continue;
+          }
+
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split(/\r?\n/);
           buffer = lines.pop() || '';
@@ -1934,6 +2022,8 @@ export async function connectEsp32WebSerial(params: {
         message:
           deviceType === 'myoblue_emg'
             ? `Подключён ${label}. Поток MYOblue 1000 Hz активен.`
+            : deviceType === 'winch_controller'
+            ? `Проводной контроллер лебёдки 220 В подключён (${label}).`
             : `Подключён ${label}. Поток 4×HX711 активен.`,
       },
       handle: {

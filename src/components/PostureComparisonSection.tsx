@@ -94,7 +94,7 @@ export const PostureComparisonSection: React.FC<PostureComparisonSectionProps> =
           <Crosshair className="w-4 h-4 text-rose-500 shrink-0" />
           <div>
             <h3 className="font-display text-base font-semibold">
-              Осанка по лазерному уровню: фото ДО / ПОСЛЕ и замер углов
+              Анализ осанки
             </h3>
             <p className="text-xs text-slate-500">
               Визуальная оценка положения тела в пространстве с вертикальным отвесом, горизонтами и углами перекоса

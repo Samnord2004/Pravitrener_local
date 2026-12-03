@@ -17,6 +17,14 @@ import {
   GitCompare,
   FileText,
   ArrowRightLeft,
+  CalendarPlus,
+  Phone,
+  Mail,
+  MessageCircle,
+  Ticket,
+  Gift,
+  Eye,
+  ImagePlus,
 } from 'lucide-react';
 import type {
   AnthropometryRecord,
@@ -41,12 +49,17 @@ import {
   useHardwareTelemetry,
 } from '../utils/hardwareManager';
 import { getHardwareCapabilities } from '../utils/bluetooth';
+import { compressImageFile } from '../utils/trainerProfile';
+import { ClientAvatar } from './ClientAvatar';
 import { MiScale2Breakdown } from './MiScale2Breakdown';
 import { PostureComparisonSection } from './PostureComparisonSection';
 import { SessionComparisonModal } from './SessionComparisonModal';
 import { SessionReportModal } from './SessionReportModal';
 import { ClientTransferModal, type ClientTransferResult } from './ClientTransferModal';
 import { NativeBluetoothModal } from './NativeBluetoothModal';
+import { ClientAnamnesisSection } from './ClientAnamnesisSection';
+import { GiftCertificateCard } from './GiftCertificateCard';
+import { getSubscriptionStatusInfo } from '../utils/certificateDesign';
 
 interface ClientsDatabaseProps {
   studios: Studio[];
@@ -66,6 +79,9 @@ interface ClientsDatabaseProps {
   onAnthropometryDeleted?: (clientId: string, recId: string) => void;
   onNoteAdded: (clientId: string, note: { id: string; date: string; authorName: string; text: string }) => void;
   onOpenInSession: (clientId: string) => void;
+  onBookClient?: (client: ClientProfile) => void;
+  onSubscriptionUpdated?: (sub: ClientSubscription) => void;
+  onSubscriptionDeleted?: (id: string) => void;
 }
 
 const BODY_TYPES = [
@@ -97,6 +113,9 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   onAnthropometryDeleted,
   onNoteAdded,
   onOpenInSession,
+  onBookClient,
+  onSubscriptionUpdated,
+  onSubscriptionDeleted,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ClientActivityStatus>('all');
@@ -111,6 +130,8 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const [noteDraft, setNoteDraft] = useState('');
   const [postHeightInput, setPostHeightInput] = useState('');
   const [showCompareModal, setShowCompareModal] = useState(false);
+  const [previewCertSub, setPreviewCertSub] = useState<ClientSubscription | null>(null);
+  const [busySubId, setBusySubId] = useState<string | null>(null);
   const [reportModalSession, setReportModalSession] = useState<TrainingSessionRecord | null>(null);
 
   const activeTrainers = useMemo(
@@ -137,6 +158,9 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const [editGoal, setEditGoal] = useState('');
   const [editContra, setEditContra] = useState('');
   const [editStatus, setEditStatus] = useState<ClientActivityStatus>('active');
+  const [editAvatarUrl, setEditAvatarUrl] = useState('');
+  const [editAvatarBusy, setEditAvatarBusy] = useState(false);
+  const [headerAvatarBusy, setHeaderAvatarBusy] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState('');
 
@@ -161,6 +185,8 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const [cTrainerId, setCTrainerId] = useState('');
   const [cGoal, setCGoal] = useState('');
   const [cContra, setCContra] = useState('');
+  const [cAvatarUrl, setCAvatarUrl] = useState('');
+  const [cAvatarBusy, setCAvatarBusy] = useState(false);
 
   // Anthropometry + Mi Body Composition Scale 2 Form
   const [anthroDate, setAnthroDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -207,9 +233,21 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     });
   }, [clients, selectedStudioId, statusFilter, search]);
 
+  const studioClients = useMemo(
+    () =>
+      selectedStudioId === 'all'
+        ? clients
+        : clients.filter((c) => c.studioId === selectedStudioId),
+    [clients, selectedStudioId]
+  );
+
   const activeClient = useMemo(
-    () => clients.find((c) => c.id === selectedClientId) || filteredClients[0] || clients[0],
-    [clients, filteredClients, selectedClientId]
+    () =>
+      filteredClients.find((c) => c.id === selectedClientId) ||
+      filteredClients[0] ||
+      studioClients.find((c) => c.id === selectedClientId) ||
+      studioClients[0],
+    [filteredClients, studioClients, selectedClientId]
   );
 
   const clientSessions = useMemo(
@@ -221,6 +259,31 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     () => clientSubscriptions.filter((s) => s.clientId === activeClient?.id),
     [clientSubscriptions, activeClient]
   );
+
+  const canManagePasses = currentUser?.role === 'owner' || currentUser?.role === 'admin' || !currentUser;
+
+  const handleActivateClientSub = async (sub: ClientSubscription) => {
+    setBusySubId(sub.id);
+    try {
+      const updated = await apiRequest<ClientSubscription>(
+        `/api/client-subscriptions/${sub.id}/activate`,
+        { method: 'POST' }
+      );
+      onSubscriptionUpdated?.(updated);
+    } finally {
+      setBusySubId(null);
+    }
+  };
+
+  const handleRejectClientSub = async (sub: ClientSubscription) => {
+    setBusySubId(sub.id);
+    try {
+      await apiRequest(`/api/client-subscriptions/${sub.id}`, { method: 'DELETE' });
+      onSubscriptionDeleted?.(sub.id);
+    } finally {
+      setBusySubId(null);
+    }
+  };
 
   const latestAnthro = activeClient?.anthropometry[activeClient.anthropometry.length - 1];
   const firstAnthro = activeClient?.anthropometry[0];
@@ -356,6 +419,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
         assignedTrainerId: cTrainerId || undefined,
         goal: cGoal,
         contraindications: cContra,
+        ...(cAvatarUrl.trim() ? { avatarUrl: cAvatarUrl.trim() } : {}),
       }),
     });
     onClientAdded(created);
@@ -368,6 +432,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setCEmail('');
     setCTg('');
     setCTrainerId('');
+    setCAvatarUrl('');
   };
 
   const openEditClientModal = () => {
@@ -383,6 +448,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setEditGoal(activeClient.goal || '');
     setEditContra(activeClient.contraindications || '');
     setEditStatus(activeClient.clientStatus === 'inactive' ? 'inactive' : 'active');
+    setEditAvatarUrl(activeClient.avatarUrl || '');
     setEditError('');
     setShowEditClient(true);
   };
@@ -407,6 +473,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
           goal: editGoal.trim(),
           contraindications: editContra.trim(),
           clientStatus: editStatus,
+          avatarUrl: editAvatarUrl.trim(),
         }),
       });
       onClientUpdated(updated);
@@ -415,6 +482,65 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
       setEditError(err instanceof Error ? err.message : 'Не удалось сохранить данные клиента');
     } finally {
       setEditSaving(false);
+    }
+  };
+
+  const handleQuickUploadClientAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeClient) return;
+    setHeaderAvatarBusy(true);
+    try {
+      const dataUrl = await compressImageFile(file, 640, 0.85);
+      const updated = await apiRequest<ClientProfile>(`/api/clients/${activeClient.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ avatarUrl: dataUrl }),
+      });
+      onClientUpdated(updated);
+    } catch {
+      // ignore invalid image
+    } finally {
+      setHeaderAvatarBusy(false);
+    }
+  };
+
+  const handleQuickRemoveClientAvatar = async () => {
+    if (!activeClient || !activeClient.avatarUrl) return;
+    setHeaderAvatarBusy(true);
+    try {
+      const updated = await apiRequest<ClientProfile>(`/api/clients/${activeClient.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ avatarUrl: '' }),
+      });
+      onClientUpdated(updated);
+    } finally {
+      setHeaderAvatarBusy(false);
+    }
+  };
+
+  const handleUploadNewClientAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCAvatarBusy(true);
+    try {
+      const dataUrl = await compressImageFile(file, 640, 0.85);
+      setCAvatarUrl(dataUrl);
+    } finally {
+      setCAvatarBusy(false);
+    }
+  };
+
+  const handleUploadEditClientAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setEditAvatarBusy(true);
+    try {
+      const dataUrl = await compressImageFile(file, 640, 0.85);
+      setEditAvatarUrl(dataUrl);
+    } finally {
+      setEditAvatarBusy(false);
     }
   };
 
@@ -850,6 +976,12 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
             const isSelected = cl.id === activeClient?.id;
             const st = studios.find((s) => s.id === cl.studioId);
             const isInactive = cl.clientStatus === 'inactive';
+            const rowActiveSub = clientSubscriptions.find(
+              (s) => s.clientId === cl.id && getSubscriptionStatusInfo(s).key === 'active'
+            );
+            const rowPendingSub = clientSubscriptions.find(
+              (s) => s.clientId === cl.id && getSubscriptionStatusInfo(s).key === 'pending'
+            );
             return (
               <button
                 key={cl.id}
@@ -865,25 +997,42 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold truncate">{cl.name}</span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className={`text-[10px] font-medium ${
-                        isInactive
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      {isInactive ? 'Не ходит' : 'Активный'}
-                    </span>
-                    <span className="text-xs font-mono text-slate-500 tabular-nums">
-                      {cl.totalSessions} сес.
-                    </span>
+                <div className="flex items-center gap-3">
+                  <ClientAvatar name={cl.name} avatarUrl={cl.avatarUrl} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold truncate">{cl.name}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`text-[10px] font-medium ${
+                            isInactive
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {isInactive ? 'Не ходит' : 'Активный'}
+                        </span>
+                        <span className="text-xs font-mono text-slate-500 tabular-nums">
+                          {cl.totalSessions} сес.
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mt-0.5">
+                      <span className="truncate">
+                        {cl.phone} · {st?.name || 'Студия'}
+                      </span>
+                      {rowPendingSub ? (
+                        <span className="text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400 shrink-0 tabular-nums">
+                          ◷ Запрос ({rowPendingSub.type === 'certificate' ? 'Серт.' : 'Абон.'})
+                        </span>
+                      ) : rowActiveSub ? (
+                        <span className="text-[10px] font-mono font-semibold text-cyan-700 dark:text-cyan-400 shrink-0 tabular-nums">
+                          {rowActiveSub.type === 'certificate' ? 'Серт.' : 'Абон.'}{' '}
+                          {rowActiveSub.remainingSessions}/{rowActiveSub.totalSessions}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  {cl.phone} · {st?.name || 'Студия'}
                 </div>
               </button>
             );
@@ -895,47 +1044,282 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
       {activeClient && (
         <div className="lg:col-span-8 space-y-5">
           {/* Header Card */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-display text-xl font-bold">{activeClient.name}</h2>
-                  <span
-                    className={`text-xs font-medium px-2 py-0.5 rounded border ${
-                      activeClient.clientStatus === 'inactive'
-                        ? 'border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30'
-                        : 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30'
-                    }`}
-                  >
-                    {activeClient.clientStatus === 'inactive' ? 'Не ходит' : 'Активный'}
-                  </span>
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            {/* Tier 1: Identity, Contacts & Primary Session Actions */}
+            <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="flex flex-col items-center gap-1.5 shrink-0">
+                  <ClientAvatar
+                    name={activeClient.name}
+                    avatarUrl={activeClient.avatarUrl}
+                    size="lg"
+                  />
+                  <div className="flex items-center gap-1">
+                    <label
+                      title="Загрузить фото клиента"
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer ${
+                        headerAvatarBusy ? 'opacity-50 pointer-events-none' : ''
+                      }`}
+                    >
+                      <ImagePlus className="w-3 h-3 text-cyan-600" />
+                      <span>{headerAvatarBusy ? '...' : activeClient.avatarUrl ? 'Фото' : '+ Фото'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleQuickUploadClientAvatar}
+                        className="hidden"
+                      />
+                    </label>
+                    {activeClient.avatarUrl && (
+                      <button
+                        type="button"
+                        disabled={headerAvatarBusy}
+                        onClick={handleQuickRemoveClientAvatar}
+                        title="Удалить фото"
+                        className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-500 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="text-xs text-slate-500 mt-1">
-                  {activeClient.gender === 'female' ? 'Женский профиль' : 'Мужской профиль'} · {activeClient.phone} · {activeClient.email} · {activeClient.telegram || 'Telegram не указан'}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs mt-1.5">
-                  <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
-                    Студия: {studios.find((s) => s.id === activeClient.studioId)?.name || 'Не указана'}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-300 font-medium">
-                    Ведущий тренер: {activeClient.assignedTrainerName || 'Не закреплён'}
-                  </span>
-                  {activeClient.guestTrainerIds && activeClient.guestTrainerIds.length > 0 && (
-                    <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-medium">
-                      Гостевой доступ: {activeClient.guestTrainerIds.length} трен.
+
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                      {activeClient.name}
+                    </h2>
+                    <span
+                      className={`text-xs font-semibold ${
+                        activeClient.clientStatus === 'inactive'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {activeClient.clientStatus === 'inactive' ? 'Не ходит' : 'Активный'}
                     </span>
-                  )}
+                    <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+                    <span className="text-xs text-slate-500">
+                      {activeClient.gender === 'female' ? 'Женский профиль' : 'Мужской профиль'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{activeClient.phone || 'Телефон не указан'}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{activeClient.email || 'E-mail не указан'}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <MessageCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{activeClient.telegram || 'Telegram не указан'}</span>
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800/60 text-xs">
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onBookClient?.(activeClient)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5 text-cyan-600" />
+                  <span>Записать на тренировку</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenInSession(activeClient.id)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-cyan-500 whitespace-nowrap cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Начать тренировку</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Tier 2: Personal & Studio Info Grid (Birthdate, Studio, Trainer, Visits) */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-500 mb-1 flex items-center gap-1">
+                  <Cake className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+                  <span>Дата рождения</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={activeClient.birthDate || `${activeClient.birthYear || 1990}-05-14`}
+                    onChange={(e) => handleUpdateBirthDate(e.target.value)}
+                    className="px-2 py-1 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  />
+                  {(() => {
+                    const bStr = activeClient.birthDate || `${activeClient.birthYear || 1990}-05-14`;
+                    const bYear = Number(bStr.slice(0, 4));
+                    const age = bYear > 1900 ? Math.max(0, new Date().getFullYear() - bYear) : null;
+                    return age !== null ? (
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                        {age} лет
+                      </span>
+                    ) : null;
+                  })()}
+                </div>
+                {(activeClient.birthDate || '').slice(5, 10) ===
+                  `${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}` && (
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-1">
+                    День рождения сегодня · Push отправлен
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-[11px] text-slate-500 mb-1">Студия</div>
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {studios.find((s) => s.id === activeClient.studioId)?.name || 'Не указана'}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] text-slate-500 mb-1">Ведущий тренер</div>
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {activeClient.assignedTrainerName || 'Не закреплён'}
+                </div>
+                {activeClient.guestTrainerIds && activeClient.guestTrainerIds.length > 0 && (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                    Гостевой доступ: {activeClient.guestTrainerIds.length} трен.
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-[11px] text-slate-500 mb-1">Посещения</div>
+                <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                  {activeClient.totalSessions} сес.
+                </div>
+                {activeClient.lastVisitDate && (
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                    Последний визит: {activeClient.lastVisitDate}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Subscription / Certificate Status Summary (Owner & Admin) */}
+            {canManagePasses && (() => {
+              const pendingPass = clientSubs.find((s) => getSubscriptionStatusInfo(s).key === 'pending');
+              const activePass = clientSubs.find((s) => getSubscriptionStatusInfo(s).key === 'active');
+              const displayPass = pendingPass || activePass || clientSubs[0];
+              const info = displayPass ? getSubscriptionStatusInfo(displayPass) : null;
+              return (
+                <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {displayPass?.type === 'certificate' ? (
+                      <Gift className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <Ticket className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0 space-y-0.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-[11px] text-slate-500">Абонемент / сертификат:</span>
+                        {displayPass && info ? (
+                          <>
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {displayPass.type === 'certificate' ? 'Сертификат' : 'Абонемент'} «{displayPass.planName}»
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                info.key === 'active'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : info.key === 'pending'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : info.key === 'expired'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : info.key === 'archived'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              · {info.label}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-medium text-slate-500">Нет оформленного абонемента или сертификата</span>
+                        )}
+                      </div>
+                      {displayPass && info && (
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          Код: {displayPass.code} ·{' '}
+                          {info.key === 'pending'
+                            ? `запрос от ${displayPass.purchasedAt}`
+                            : `до ${displayPass.expiresAt}`}
+                          {displayPass.recipientName ? ` · Для: ${displayPass.recipientName}` : ''}
+                          {clientSubs.length > 1 ? ` · Всего карт у клиента: ${clientSubs.length}` : ''}
+                        </div>
+                      )}
+                      {displayPass?.requestNote && info?.key === 'pending' && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          Комментарий клиента: «{displayPass.requestNote}»
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {displayPass && info && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                      <div className="flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 font-mono tabular-nums">
+                        <span>
+                          <span className="text-slate-500">Всего: </span>
+                          <strong className="text-slate-900 dark:text-white">{info.totalSessions}</strong>
+                        </span>
+                        <span>
+                          <span className="text-slate-500">Пройдено: </span>
+                          <strong className="text-slate-900 dark:text-white">{info.usedSessions}</strong>
+                        </span>
+                        <span>
+                          <span className="text-slate-500">Осталось: </span>
+                          <strong className="text-cyan-700 dark:text-cyan-400">{info.remainingSessions}</strong>
+                        </span>
+                      </div>
+                      {info.key === 'pending' && (
+                        <button
+                          type="button"
+                          disabled={busySubId === displayPass.id}
+                          onClick={() => handleActivateClientSub(displayPass)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Активировать</span>
+                        </button>
+                      )}
+                      {displayPass.type === 'certificate' && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewCertSub(displayPass)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Сертификат</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Tier 3: Profile Controls & Management Toolbar */}
+            <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800/60">
                   <button
                     type="button"
                     onClick={() => handleToggleClientStatus('active')}
-                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
                       activeClient.clientStatus !== 'inactive'
                         ? 'bg-emerald-600 text-white shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
                     Активный
@@ -943,23 +1327,24 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   <button
                     type="button"
                     onClick={() => handleToggleClientStatus('inactive')}
-                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
                       activeClient.clientStatus === 'inactive'
                         ? 'bg-amber-600 text-white shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
                     Не ходит
                   </button>
                 </div>
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800/60 text-xs">
+
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800/60">
                   <button
                     type="button"
                     onClick={() => handleToggleGender('male')}
-                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
                       activeClient.gender !== 'female'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
                     Муж
@@ -967,19 +1352,22 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   <button
                     type="button"
                     onClick={() => handleToggleGender('female')}
-                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
                       activeClient.gender === 'female'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
                     Жен
                   </button>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={openEditClientModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                 >
                   <Pencil className="w-3.5 h-3.5 text-cyan-600" />
                   <span>Редактировать данные</span>
@@ -988,58 +1376,11 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowTransferModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cyan-300 dark:border-cyan-800 bg-cyan-50/70 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-200 text-xs font-semibold hover:opacity-90 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-300 dark:border-cyan-800 bg-cyan-50/70 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-200 text-xs font-semibold hover:opacity-90 whitespace-nowrap cursor-pointer"
                   >
                     <ArrowRightLeft className="w-3.5 h-3.5" />
                     <span>Передать тренеру</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={openAnthroModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Scale className="w-3.5 h-3.5 text-cyan-600" />
-                  <span>Замер до/после + Mi Scale 2</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenInSession(activeClient.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-cyan-500 cursor-pointer"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>Начать тренировку</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-center">
-              <div>
-                <span className="text-slate-500">Цель тренировок: </span>
-                <span className="font-medium text-slate-900 dark:text-slate-100">{activeClient.goal}</span>
-              </div>
-              <div>
-                <span className="text-slate-500">Ограничения: </span>
-                <span className="font-medium text-amber-700 dark:text-amber-400">
-                  {activeClient.contraindications}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-                <span className="text-slate-500 inline-flex items-center gap-1">
-                  <Cake className="w-3.5 h-3.5 text-cyan-600" />
-                  Дата рождения:
-                </span>
-                <input
-                  type="date"
-                  value={activeClient.birthDate || `${activeClient.birthYear || 1990}-05-14`}
-                  onChange={(e) => handleUpdateBirthDate(e.target.value)}
-                  className="px-2 py-1 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-                />
-                {(activeClient.birthDate || '').slice(5, 10) ===
-                  `${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}` && (
-                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    День рождения сегодня · Push отправлен
-                  </span>
                 )}
               </div>
             </div>
@@ -1074,24 +1415,31 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
             )}
           </div>
 
-          {/* Latest Anthropometry: Height Before/After + All Mi Body Composition Scale 2 Metrics */}
+          {/* Anamnesis & Client Medical Documents (MRI, Doctor Conclusions, etc.) */}
+          <ClientAnamnesisSection
+            client={activeClient}
+            editable
+            onClientUpdated={onClientUpdated}
+          />
+
+          {/* Latest Anthropometry */}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Ruler className="w-4 h-4 text-cyan-600" />
                 <h3 className="font-display text-base font-semibold">
-                  Антропометрия, замер роста и Mi Body Composition Scale 2
+                  Антропометрия
                 </h3>
               </div>
-              {latestAnthro && (
-                <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono text-slate-500">
-                  {latestAnthro.calibratedScale && (
-                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Калибровка OK
-                    </span>
-                  )}
-                  <span>Замер: {latestAnthro.date}</span>
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono text-slate-500">
+                {latestAnthro?.calibratedScale && (
+                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Калибровка OK
+                  </span>
+                )}
+                {latestAnthro && <span>Замер: {latestAnthro.date}</span>}
+                {latestAnthro && (
                   <button
                     type="button"
                     onClick={() => openEditAnthroModal(latestAnthro)}
@@ -1100,18 +1448,26 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     <Pencil className="w-3 h-3" />
                     <span>Редактировать последний</span>
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  onClick={openAnthroModal}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-sans font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3 text-cyan-600" />
+                  <span>Добавить замер</span>
+                </button>
+              </div>
             </div>
 
-            {/* Direct Mi Body Composition Scale 2 BLE Capture Inside Anthropometry */}
+            {/* Direct Scale Capture Inside Anthropometry */}
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Scale className="w-4 h-4 text-cyan-600 shrink-0" />
                   <div>
                     <div className="text-xs font-semibold">
-                      Прямой замер с весов Mi Body Composition Scale 2 (BLE)
+                      Прямой замер с весов
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {liveSensors.scale.streaming
@@ -1121,7 +1477,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                         : scaleDevice?.connected
                         ? 'Весы подключены — ожидание пакета взвешивания'
                         : liveSensors.scale.ready
-                        ? `● Готов к работе (кэш: ${liveSensors.scale.cachedDeviceName || 'Mi Scale 2'})`
+                        ? `● Готов к работе (кэш: ${liveSensors.scale.cachedDeviceName || 'BLE-весы'})`
                         : 'Подключите реальные весы по Bluetooth и взвесьте клиента прямо в карте'}
                     </div>
                   </div>
@@ -1563,22 +1919,138 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   </button>
                 )}
               </div>
-              {clientSubs.map((sub) => (
-                <div
-                  key={sub.id}
-                  className="p-3 rounded-lg border border-cyan-200 dark:border-cyan-900/60 bg-cyan-50/40 dark:bg-cyan-950/20 text-xs flex items-center justify-between"
-                >
-                  <div>
-                    <div className="font-semibold">{sub.planName}</div>
-                    <div className="text-slate-500 font-mono mt-0.5">
-                      Код: {sub.code} · до {sub.expiresAt}
+              {/* Client Subscriptions & Gift Certificates Breakdown */}
+              <div className="space-y-2.5">
+                {clientSubs.map((sub) => {
+                  const info = getSubscriptionStatusInfo(sub);
+                  const stName = studios.find((s) => s.id === sub.studioId)?.name;
+                  const pct = Math.round((info.remainingSessions / info.totalSessions) * 100);
+                  return (
+                    <div
+                      key={sub.id}
+                      className={`p-3.5 rounded-lg border text-xs space-y-2 ${
+                        info.key === 'pending'
+                          ? 'border-amber-300 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20'
+                          : info.key === 'active'
+                          ? 'border-cyan-200 dark:border-cyan-900/60 bg-cyan-50/40 dark:bg-cyan-950/20'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                              {sub.type === 'certificate' ? 'Подарочный сертификат' : 'Абонемент'}
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                info.key === 'active'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : info.key === 'pending'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : info.key === 'expired'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : info.key === 'archived'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              · {info.label}
+                            </span>
+                          </div>
+                          <div className="font-semibold text-sm text-slate-900 dark:text-white mt-0.5">
+                            {sub.planName}
+                          </div>
+                          <div className="text-slate-500 font-mono text-[11px] mt-0.5 tabular-nums">
+                            Код: {sub.code} ·{' '}
+                            {info.key === 'pending'
+                              ? `запрос от ${sub.purchasedAt}`
+                              : `${sub.purchasedAt} — ${sub.expiresAt}`}
+                            {stName ? ` · ${stName}` : ''}
+                          </div>
+                          {sub.requestNote && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                              Комментарий клиента: «{sub.requestNote}»
+                            </div>
+                          )}
+                          {sub.recipientName && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                              Получатель: {sub.recipientName}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {canManagePasses && info.key === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busySubId === sub.id}
+                                onClick={() => handleActivateClientSub(sub)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Активировать</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busySubId === sub.id}
+                                onClick={() => handleRejectClientSub(sub)}
+                                className="px-2 py-1 rounded-md border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-[11px] font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-50"
+                              >
+                                Отклонить
+                              </button>
+                            </>
+                          )}
+                          {sub.type === 'certificate' && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewCertSub(sub)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 text-[11px] font-medium hover:opacity-90 cursor-pointer shrink-0"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Сертификат</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 font-mono tabular-nums pt-1">
+                        <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/60">
+                          <span className="text-[10px] text-slate-500 block">Всего</span>
+                          <span className="font-bold text-slate-900 dark:text-white">{info.totalSessions}</span>
+                        </div>
+                        <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/60">
+                          <span className="text-[10px] text-slate-500 block">Пройдено</span>
+                          <span className="font-bold text-slate-900 dark:text-white">{info.usedSessions}</span>
+                        </div>
+                        <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/60">
+                          <span className="text-[10px] text-slate-500 block">Осталось</span>
+                          <span className="font-bold text-cyan-700 dark:text-cyan-400">
+                            {info.remainingSessions}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${
+                            info.key === 'pending'
+                              ? 'bg-amber-500'
+                              : 'bg-cyan-600 dark:bg-cyan-400'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
                     </div>
+                  );
+                })}
+                {clientSubs.length === 0 && (
+                  <div className="p-3 rounded-lg border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                    Абонементы и подарочные сертификаты клиенту не оформлялись.
                   </div>
-                  <div className="font-mono text-sm font-bold text-cyan-700 dark:text-cyan-400">
-                    {sub.remainingSessions}/{sub.totalSessions}
-                  </div>
-                </div>
-              ))}
+                )}
+              </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
                 {clientSessions.map((ses) => (
                   <div key={ses.id} className="py-2.5 text-xs flex items-center justify-between gap-2">
@@ -1617,12 +2089,46 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
 
       {/* Modal: Add Client */}
       {showAddClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleCreateClient}
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3.5 shadow-xl"
+            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3.5 shadow-xl my-8"
           >
             <h3 className="font-display text-lg font-semibold">Новый клиент</h3>
+            <div className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <ClientAvatar name={cName || 'Новый клиент'} avatarUrl={cAvatarUrl} size="lg" />
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer">
+                    <ImagePlus className="w-3.5 h-3.5 text-cyan-600" />
+                    <span>{cAvatarBusy ? 'Сжатие...' : cAvatarUrl ? 'Заменить фото' : 'Загрузить фото'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadNewClientAvatar}
+                      className="hidden"
+                    />
+                  </label>
+                  {cAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setCAvatarUrl('')}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Убрать</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  placeholder="или ссылка на фото (https://...)"
+                  value={cAvatarUrl.startsWith('data:') ? '' : cAvatarUrl}
+                  onChange={(e) => setCAvatarUrl(e.target.value)}
+                  className="w-full px-2.5 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+              </div>
+            </div>
             <input
               type="text"
               required
@@ -1755,6 +2261,41 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <ClientAvatar name={editName || activeClient.name} avatarUrl={editAvatarUrl} size="lg" />
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer">
+                    <ImagePlus className="w-3.5 h-3.5 text-cyan-600" />
+                    <span>{editAvatarBusy ? 'Сжатие...' : editAvatarUrl ? 'Заменить фото' : 'Загрузить фото'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadEditClientAvatar}
+                      className="hidden"
+                    />
+                  </label>
+                  {editAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditAvatarUrl('')}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Удалить фото</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  placeholder="или ссылка на фото (https://...)"
+                  value={editAvatarUrl.startsWith('data:') ? '' : editAvatarUrl}
+                  onChange={(e) => setEditAvatarUrl(e.target.value)}
+                  className="w-full px-2.5 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+              </div>
             </div>
 
             <div>
@@ -1948,7 +2489,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-300 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 text-xs font-medium cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Калибровка и пересчёт Mi Scale 2</span>
+                  <span>Калибровка и пересчёт состава тела</span>
                 </button>
                 <button
                   type="button"
@@ -2331,6 +2872,42 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
             await handleConnectScaleNative(sel);
           }}
         />
+      )}
+
+      {previewCertSub && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold">{previewCertSub.planName}</h3>
+                <div className="text-xs text-slate-500">
+                  Клиент: {previewCertSub.clientName} · Осталось {previewCertSub.remainingSessions} из{' '}
+                  {previewCertSub.totalSessions}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewCertSub(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <GiftCertificateCard
+              title={previewCertSub.planName}
+              sessionsCount={previewCertSub.totalSessions}
+              remainingSessions={previewCertSub.remainingSessions}
+              priceRub={previewCertSub.priceRub}
+              code={previewCertSub.code}
+              expiresAt={previewCertSub.expiresAt}
+              recipientName={previewCertSub.recipientName}
+              giftMessage={previewCertSub.giftMessage}
+              studioName={studios.find((s) => s.id === previewCertSub.studioId)?.name}
+              design={previewCertSub.certificateDesign}
+              downloadable
+            />
+          </div>
+        </div>
       )}
     </div>
   );

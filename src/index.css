@@ -3,159 +3,280 @@
 
 @layer base {
   :root,
-  :root[data-style="slavic"] {
-    --font-display: 'Cormorant Infant', Georgia, serif;
-    --font-sans: 'PT Sans', system-ui, sans-serif;
-    --font-mono: 'PT Mono', monospace;
+  :root[data-style="apple_liquid_glass"] {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
 
-    /* Славянский стиль: Тёплый лён, киноварь, янтарное золото и лесной изумруд */
-    --st-bg: #faf5ea;
-    --st-surface: #fffdf8;
-    --st-surface-muted: #f3ead8;
-    --st-border: #e2d4bc;
-    --st-text: #221c16;
-    --st-muted: #6b5e4f;
-    --st-accent: #b32b24;
-    --st-accent-hover: #96211b;
-    --st-accent-soft: #fae6e3;
-    --st-accent-text: #99221c;
-    --st-secondary: #26644e;
-    --st-gold: #b87c18;
-    --st-hero-from: #2d1814;
-    --st-hero-via: #4a231c;
-    --st-hero-to: #1b342b;
-    --st-ornament: repeating-linear-gradient(
-      90deg,
-      #b32b24 0px,
-      #b32b24 14px,
-      #c98a1c 14px,
-      #c98a1c 22px,
-      #26644e 22px,
-      #26644e 36px,
-      #f3ead8 36px,
-      #f3ead8 42px
-    );
+    /* Apple Liquid Glass: Прозрачная смола, оптическое преломление и блики */
+    --st-bg: #dde8f8;
+    --st-surface: rgba(255, 255, 255, 0.38);
+    --st-surface-base: #ffffff;
+    --st-surface-muted: rgba(255, 255, 255, 0.26);
+    --st-surface-muted-base: #f4f8ff;
+    --st-border: rgba(255, 255, 255, 0.78);
+    --st-border-subtle: rgba(255, 255, 255, 0.72);
+    --st-text: #0f172a;
+    --st-muted: #475569;
+    --st-accent: #0071e3;
+    --st-accent-hover: #0062c4;
+    --st-accent-soft: rgba(0, 113, 227, 0.15);
+    --st-accent-text: #005ec4;
+    --st-secondary: #0f7a38;
+    --st-gold: #5e5ce6;
+    --st-hero-from: #0b2242;
+    --st-hero-via: #123c6e;
+    --st-hero-to: #1f3b73;
+    --st-ornament: linear-gradient(90deg, rgba(255,255,255,0.75) 0%, #0071e3 35%, #5e5ce6 70%, #34c759 100%);
   }
 
-  .dark[data-style="slavic"],
+  .dark[data-style="apple_liquid_glass"],
   .dark:root {
-    --st-bg: #121714;
-    --st-surface: #19211d;
-    --st-surface-muted: #222d27;
-    --st-border: #2e3d35;
-    --st-text: #f5efe3;
-    --st-muted: #b0a695;
-    --st-accent: #d94a3f;
-    --st-accent-hover: #e65d52;
-    --st-accent-soft: rgba(217, 74, 63, 0.16);
-    --st-accent-text: #f2847b;
-    --st-secondary: #439b7b;
-    --st-gold: #e0a63b;
-    --st-hero-from: #1b1311;
-    --st-hero-via: #2d1a16;
-    --st-hero-to: #13251f;
+    --st-bg: #060b16;
+    --st-surface: rgba(17, 27, 48, 0.42);
+    --st-surface-base: #111b30;
+    --st-surface-muted: rgba(12, 20, 36, 0.38);
+    --st-surface-muted-base: #0b1322;
+    --st-border: rgba(255, 255, 255, 0.22);
+    --st-border-subtle: rgba(255, 255, 255, 0.18);
+    --st-text: #f5f8ff;
+    --st-muted: #a8b7ce;
+    --st-accent: #2997ff;
+    --st-accent-hover: #47a6ff;
+    --st-accent-soft: rgba(41, 151, 255, 0.22);
+    --st-accent-text: #7cc2ff;
+    --st-secondary: #30d158;
+    --st-gold: #8c89ff;
+    --st-hero-from: #091326;
+    --st-hero-via: #11284a;
+    --st-hero-to: #1b2852;
   }
 
-  :root[data-style="japanese"] {
-    --font-display: 'Playfair Display', Georgia, serif;
+  :root[data-style="apple_site"] {
+    --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Manrope', system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', monospace;
-    /* Японский классический: Бумага васи, киноварь тории, зелёный чай матча и суми-э */
-    --st-bg: #f7f2e7;
-    --st-surface: #fffcf4;
-    --st-surface-muted: #efe7d6;
-    --st-border: #dfd3bc;
-    --st-text: #1f1b18;
-    --st-muted: #685e54;
-    --st-accent: #c73a2b;
-    --st-accent-hover: #a82e21;
-    --st-accent-soft: #fbe7e4;
-    --st-accent-text: #ab2d20;
-    --st-secondary: #3f6d52;
-    --st-gold: #b28728;
-    --st-hero-from: #221a17;
-    --st-hero-via: #3c221d;
-    --st-hero-to: #1f3328;
-    --st-ornament: repeating-linear-gradient(
-      90deg,
-      #c73a2b 0px,
-      #c73a2b 24px,
-      #1f1b18 24px,
-      #1f1b18 28px,
-      #b28728 28px,
-      #b28728 40px,
-      #3f6d52 40px,
-      #3f6d52 56px
-    );
+
+    /* Стиль сайта Apple: Чистая галерея Купертино, титан и строгий контраст */
+    --st-bg: #f5f5f7;
+    --st-surface: #ffffff;
+    --st-surface-muted: #ebebf0;
+    --st-border: #d2d2d7;
+    --st-text: #1d1d1f;
+    --st-muted: #6e6e73;
+    --st-accent: #0071e3;
+    --st-accent-hover: #0066cc;
+    --st-accent-soft: #e8f2fc;
+    --st-accent-text: #0066cc;
+    --st-secondary: #1d7a46;
+    --st-gold: #86868b;
+    --st-hero-from: #141416;
+    --st-hero-via: #1d1d1f;
+    --st-hero-to: #2c2c30;
+    --st-ornament: linear-gradient(90deg, #1d1d1f 0%, #0071e3 55%, #86868b 100%);
   }
 
-  .dark[data-style="japanese"] {
-    --st-bg: #141210;
-    --st-surface: #1e1a17;
-    --st-surface-muted: #29231e;
-    --st-border: #3a322b;
-    --st-text: #f5efe4;
-    --st-muted: #b0a496;
-    --st-accent: #e0503e;
-    --st-accent-hover: #ed6452;
-    --st-accent-soft: rgba(224, 80, 62, 0.17);
-    --st-accent-text: #f58c7e;
-    --st-secondary: #5c9974;
-    --st-gold: #d9ac48;
-    --st-hero-from: #181311;
-    --st-hero-via: #2e1b18;
-    --st-hero-to: #18271f;
+  .dark[data-style="apple_site"] {
+    --st-bg: #000000;
+    --st-surface: #161617;
+    --st-surface-muted: #222224;
+    --st-border: #2c2c2e;
+    --st-text: #f5f5f7;
+    --st-muted: #a1a1a6;
+    --st-accent: #2997ff;
+    --st-accent-hover: #47a6ff;
+    --st-accent-soft: rgba(41, 151, 255, 0.16);
+    --st-accent-text: #59aeff;
+    --st-secondary: #30d158;
+    --st-gold: #98989d;
+    --st-hero-from: #0a0a0c;
+    --st-hero-via: #161618;
+    --st-hero-to: #222226;
   }
 
-  :root[data-style="viking"] {
-    --font-display: 'Oswald', sans-serif;
+  :root[data-style="gta_vi"] {
+    --font-display: 'Barlow Condensed', sans-serif;
     --font-sans: 'Rubik', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
-    /* Стиль викинг: Скандинавский камень, кованая бронза, фьорд и рунный багрянец */
-    --st-bg: #f1f4f7;
+
+    /* Стиль GTA VI: Закат Вайс-Сити, фламинго, терракота и бирюза Леониды */
+    --st-bg: #fff5f0;
     --st-surface: #ffffff;
-    --st-surface-muted: #e5ebf1;
-    --st-border: #cfd9e3;
-    --st-text: #161f29;
-    --st-muted: #556372;
-    --st-accent: #b86a19;
-    --st-accent-hover: #995510;
-    --st-accent-soft: #faecd9;
-    --st-accent-text: #94520f;
-    --st-secondary: #1b6472;
-    --st-gold: #c98622;
-    --st-hero-from: #101c26;
-    --st-hero-via: #192d3d;
-    --st-hero-to: #2d2117;
+    --st-surface-muted: #fceae3;
+    --st-border: #f2cfc2;
+    --st-text: #1c1026;
+    --st-muted: #6e5568;
+    --st-accent: #d91b6b;
+    --st-accent-hover: #b81459;
+    --st-accent-soft: #fde4ef;
+    --st-accent-text: #b81459;
+    --st-secondary: #0d9488;
+    --st-gold: #ea580c;
+    --st-hero-from: #220b2e;
+    --st-hero-via: #611548;
+    --st-hero-to: #0d4a4f;
+    --st-ornament: linear-gradient(90deg, #ff4d94 0%, #ff7b3b 48%, #2dd4bf 100%);
+  }
+
+  .dark[data-style="gta_vi"] {
+    --st-bg: #11091c;
+    --st-surface: #1b1029;
+    --st-surface-muted: #26173a;
+    --st-border: #3a2354;
+    --st-text: #fbf4ff;
+    --st-muted: #c2aacf;
+    --st-accent: #ff4d94;
+    --st-accent-hover: #ff69a5;
+    --st-accent-soft: rgba(255, 77, 148, 0.18);
+    --st-accent-text: #ff7fb3;
+    --st-secondary: #2dd4bf;
+    --st-gold: #ff8c42;
+    --st-hero-from: #160924;
+    --st-hero-via: #4c113c;
+    --st-hero-to: #0c3b42;
+  }
+
+  :root[data-style="hyperminimal"] {
+    --font-display: 'DM Sans', system-ui, sans-serif;
+    --font-sans: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+
+    /* Гиперминимализм: Швейцарская сетка 1px, строгий монохром и красный сигнал */
+    --st-bg: #ffffff;
+    --st-surface: #ffffff;
+    --st-surface-muted: #f4f4f5;
+    --st-border: #e4e4e7;
+    --st-text: #09090b;
+    --st-muted: #52525b;
+    --st-accent: #18181b;
+    --st-accent-hover: #000000;
+    --st-accent-soft: #f4f4f5;
+    --st-accent-text: #dc2626;
+    --st-secondary: #15803d;
+    --st-gold: #dc2626;
+    --st-hero-from: #09090b;
+    --st-hero-via: #18181b;
+    --st-hero-to: #27272a;
+    --st-ornament: linear-gradient(90deg, #09090b 0%, #09090b 84%, #dc2626 84%, #dc2626 100%);
+  }
+
+  .dark[data-style="hyperminimal"] {
+    --st-bg: #09090b;
+    --st-surface: #0f0f12;
+    --st-surface-muted: #18181b;
+    --st-border: #27272a;
+    --st-text: #fafafa;
+    --st-muted: #a1a1aa;
+    --st-accent: #fafafa;
+    --st-accent-hover: #e4e4e7;
+    --st-accent-soft: #1f1f23;
+    --st-accent-text: #f87171;
+    --st-secondary: #4ade80;
+    --st-gold: #ef4444;
+    --st-hero-from: #050507;
+    --st-hero-via: #121215;
+    --st-hero-to: #1b1b1f;
+  }
+
+  :root[data-style="hyperminimal"] .st-accent-bg {
+    color: #ffffff;
+  }
+  .dark[data-style="hyperminimal"] .st-accent-bg {
+    color: #09090b;
+  }
+
+  :root[data-style="digital_folklore"] {
+    --font-display: 'Syne', sans-serif;
+    --font-sans: 'Manrope', system-ui, sans-serif;
+    --font-mono: 'Space Mono', monospace;
+
+    /* Digital Folklore: Овсяный крафт, электрик-кобальт, дикий мох и терракота */
+    --st-bg: #f4f1ea;
+    --st-surface: #fdfcf7;
+    --st-surface-muted: #eae4d6;
+    --st-border: #d5cbb8;
+    --st-text: #16211c;
+    --st-muted: #58635a;
+    --st-accent: #254edb;
+    --st-accent-hover: #1c3fb8;
+    --st-accent-soft: #e4ebfd;
+    --st-accent-text: #1e42bd;
+    --st-secondary: #16805c;
+    --st-gold: #d9482b;
+    --st-hero-from: #11241c;
+    --st-hero-via: #18362a;
+    --st-hero-to: #1a285c;
     --st-ornament: repeating-linear-gradient(
       90deg,
-      #1b6472 0px,
-      #1b6472 18px,
-      #b86a19 18px,
-      #b86a19 30px,
-      #161f29 30px,
-      #161f29 34px,
-      #9e342c 34px,
-      #9e342c 48px
+      #254edb 0px,
+      #254edb 16px,
+      #eae4d6 16px,
+      #eae4d6 20px,
+      #16805c 20px,
+      #16805c 36px,
+      #d9482b 36px,
+      #d9482b 44px
     );
   }
 
-  .dark[data-style="viking"] {
-    --st-bg: #0d141c;
-    --st-surface: #141f2b;
-    --st-surface-muted: #1c2b3a;
-    --st-border: #2a3d50;
-    --st-text: #edf2f7;
-    --st-muted: #98a9ba;
-    --st-accent: #de892c;
-    --st-accent-hover: #eb9a3f;
-    --st-accent-soft: rgba(222, 137, 44, 0.18);
-    --st-accent-text: #f3ad5c;
-    --st-secondary: #3495a6;
-    --st-gold: #e5a93c;
-    --st-hero-from: #0b131b;
-    --st-hero-via: #152636;
-    --st-hero-to: #261c14;
+  .dark[data-style="digital_folklore"] {
+    --st-bg: #0c1311;
+    --st-surface: #131e1b;
+    --st-surface-muted: #1b2925;
+    --st-border: #2a3e38;
+    --st-text: #eff3ec;
+    --st-muted: #9eb0a5;
+    --st-accent: #4d78ff;
+    --st-accent-hover: #678cff;
+    --st-accent-soft: rgba(77, 120, 255, 0.18);
+    --st-accent-text: #85a3ff;
+    --st-secondary: #34d399;
+    --st-gold: #f97352;
+    --st-hero-from: #0a1410;
+    --st-hero-via: #122920;
+    --st-hero-to: #141f47;
+  }
+
+  :root[data-style="visual_tofu"] {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-sans: 'Manrope', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+
+    /* Visual Tofu: Шёлковый тофу, тактильный камень, шалфей и тёплый кунжут */
+    --st-bg: #f6f4ef;
+    --st-surface: #fcfbf8;
+    --st-surface-muted: #ece8df;
+    --st-border: #dfd9cd;
+    --st-text: #26231f;
+    --st-muted: #6e675e;
+    --st-accent: #4a7c59;
+    --st-accent-hover: #3c6649;
+    --st-accent-soft: #e6efe8;
+    --st-accent-text: #396345;
+    --st-secondary: #5a7d6a;
+    --st-gold: #8c7a6b;
+    --st-hero-from: #262420;
+    --st-hero-via: #353830;
+    --st-hero-to: #2d4235;
+    --st-ornament: linear-gradient(90deg, #dcd5c7 0%, #4a7c59 50%, #8c7a6b 100%);
+  }
+
+  .dark[data-style="visual_tofu"] {
+    --st-bg: #151513;
+    --st-surface: #1e1d1a;
+    --st-surface-muted: #282622;
+    --st-border: #38352f;
+    --st-text: #f2efe8;
+    --st-muted: #a69f93;
+    --st-accent: #68a379;
+    --st-accent-hover: #7bb48b;
+    --st-accent-soft: rgba(104, 163, 121, 0.17);
+    --st-accent-text: #8ac49a;
+    --st-secondary: #7eb092;
+    --st-gold: #b8a493;
+    --st-hero-from: #181714;
+    --st-hero-via: #242620;
+    --st-hero-to: #1f2e24;
   }
 
   :root[data-style="modern"] {
@@ -236,6 +357,47 @@
   color: var(--st-text);
 }
 
+/* Theme ambient backdrop washes */
+:root[data-style="apple_liquid_glass"] .st-canvas,
+:root[data-style="apple_liquid_glass"] body {
+  background-color: #dde8f8;
+  background-image:
+    radial-gradient(62% 52% at 10% 8%, rgba(56, 189, 248, 0.34) 0%, transparent 62%),
+    radial-gradient(55% 48% at 88% 14%, rgba(99, 102, 241, 0.28) 0%, transparent 60%),
+    radial-gradient(50% 45% at 72% 84%, rgba(34, 211, 238, 0.24) 0%, transparent 62%),
+    radial-gradient(45% 40% at 22% 78%, rgba(52, 211, 153, 0.16) 0%, transparent 60%),
+    linear-gradient(135deg, #e2ecfb 0%, #dbe8f8 48%, #e5e8fb 100%);
+  background-attachment: fixed;
+}
+
+.dark[data-style="apple_liquid_glass"] .st-canvas,
+.dark[data-style="apple_liquid_glass"] body {
+  background-color: #060b16;
+  background-image:
+    radial-gradient(58% 50% at 12% 10%, rgba(14, 165, 233, 0.3) 0%, transparent 62%),
+    radial-gradient(52% 46% at 88% 16%, rgba(99, 102, 241, 0.28) 0%, transparent 60%),
+    radial-gradient(48% 44% at 70% 85%, rgba(16, 185, 129, 0.18) 0%, transparent 62%),
+    radial-gradient(42% 40% at 18% 80%, rgba(59, 130, 246, 0.2) 0%, transparent 60%),
+    linear-gradient(140deg, #060b16 0%, #091326 52%, #0c1024 100%);
+  background-attachment: fixed;
+}
+
+:root[data-style="gta_vi"] .st-canvas {
+  background-image:
+    radial-gradient(circle at 15% 12%, rgba(255, 77, 148, 0.12) 0%, transparent 40%),
+    radial-gradient(circle at 85% 18%, rgba(255, 123, 59, 0.12) 0%, transparent 42%),
+    radial-gradient(circle at 75% 85%, rgba(45, 212, 191, 0.09) 0%, transparent 45%);
+  background-attachment: fixed;
+}
+
+.dark[data-style="gta_vi"] .st-canvas {
+  background-image:
+    radial-gradient(circle at 15% 14%, rgba(255, 77, 148, 0.2) 0%, transparent 42%),
+    radial-gradient(circle at 86% 20%, rgba(255, 140, 66, 0.15) 0%, transparent 40%),
+    radial-gradient(circle at 70% 88%, rgba(45, 212, 191, 0.12) 0%, transparent 45%);
+  background-attachment: fixed;
+}
+
 .st-canvas::before {
   content: '';
   position: fixed;
@@ -261,12 +423,441 @@
   border-color: var(--st-border);
 }
 
-:root[data-has-bg="true"] .st-surface {
+/* ============================================================================
+   APPLE LIQUID GLASS + НАСТРАИВАЕМАЯ ПРОЗРАЧНОСТЬ БЛОКОВ И БЛИКИ
+   ============================================================================ */
+
+/* Основные блоки, карточки, панели, сайдбар, шапка и модальные окна (Light) */
+:root[data-style="apple_liquid_glass"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+:root[data-style="apple_liquid_glass"] .bg-white:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)),
+:root[data-transparent-blocks="true"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+:root[data-transparent-blocks="true"] .bg-white:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)) {
+  background-color: color-mix(
+    in srgb,
+    var(--st-surface-base, var(--st-surface)) calc(var(--st-block-opacity, 0.38) * 100%),
+    transparent
+  );
+  backdrop-filter: blur(24px) saturate(205%) contrast(104%);
+  -webkit-backdrop-filter: blur(24px) saturate(205%) contrast(104%);
+}
+
+:root[data-style="apple_liquid_glass"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+:root[data-style="apple_liquid_glass"] .bg-white:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)) {
+  border-color: rgba(255, 255, 255, 0.82);
+}
+
+/* Основные блоки, карточки, панели, сайдбар, шапка и модальные окна (Dark) */
+.dark[data-style="apple_liquid_glass"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+.dark[data-style="apple_liquid_glass"] .dark\:bg-slate-900:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)),
+.dark[data-transparent-blocks="true"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+.dark[data-transparent-blocks="true"] .dark\:bg-slate-900:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)) {
+  background-color: color-mix(
+    in srgb,
+    var(--st-surface-base, var(--st-surface)) calc(var(--st-block-opacity, 0.42) * 100%),
+    transparent
+  );
+  backdrop-filter: blur(24px) saturate(200%) brightness(1.06);
+  -webkit-backdrop-filter: blur(24px) saturate(200%) brightness(1.06);
+}
+
+.dark[data-style="apple_liquid_glass"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+.dark[data-style="apple_liquid_glass"] .dark\:bg-slate-900:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)) {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Вложенные секции, поля ввода, фильтры и приглушённые блоки смолы (Light) */
+:root[data-style="apple_liquid_glass"] .st-surface-muted:not(:where(button)),
+:root[data-style="apple_liquid_glass"] .bg-slate-50:not(:where(button, .st-keep-neutral, .rounded-full)),
+:root[data-style="apple_liquid_glass"] .bg-slate-100:not(:where(button, .st-keep-neutral, .rounded-full)),
+:root[data-transparent-blocks="true"] .st-surface-muted:not(:where(button)),
+:root[data-transparent-blocks="true"] .bg-slate-50:not(:where(button, .st-keep-neutral, .rounded-full)),
+:root[data-transparent-blocks="true"] .bg-slate-100:not(:where(button, .st-keep-neutral, .rounded-full)) {
+  background-color: color-mix(
+    in srgb,
+    var(--st-surface-muted-base, var(--st-surface-muted)) calc(var(--st-block-opacity, 0.38) * 76%),
+    transparent
+  );
+  backdrop-filter: blur(16px) saturate(185%);
+  -webkit-backdrop-filter: blur(16px) saturate(185%);
+}
+
+:root[data-style="apple_liquid_glass"] .st-surface-muted:not(:where(button)),
+:root[data-style="apple_liquid_glass"] .bg-slate-50:not(:where(button, .st-keep-neutral, .rounded-full)),
+:root[data-style="apple_liquid_glass"] .bg-slate-100:not(:where(button, .st-keep-neutral, .rounded-full)) {
+  border-color: rgba(255, 255, 255, 0.64);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.86),
+    inset 0 -1px 2px rgba(115, 165, 225, 0.15);
+}
+
+/* Вложенные секции, поля ввода, фильтры и приглушённые блоки смолы (Dark) */
+.dark[data-style="apple_liquid_glass"] .st-surface-muted:not(:where(button)),
+.dark[data-style="apple_liquid_glass"] .dark\:bg-slate-950:not(:where(button, .st-keep-neutral, .rounded-full, .st-canvas)),
+.dark[data-style="apple_liquid_glass"] .dark\:bg-slate-800:not(:where(button, .st-keep-neutral, .rounded-full)),
+.dark[data-transparent-blocks="true"] .st-surface-muted:not(:where(button)),
+.dark[data-transparent-blocks="true"] .dark\:bg-slate-950:not(:where(button, .st-keep-neutral, .rounded-full, .st-canvas)),
+.dark[data-transparent-blocks="true"] .dark\:bg-slate-800:not(:where(button, .st-keep-neutral, .rounded-full)) {
+  background-color: color-mix(
+    in srgb,
+    var(--st-surface-muted-base, var(--st-surface-muted)) calc(var(--st-block-opacity, 0.42) * 80%),
+    transparent
+  );
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+}
+
+.dark[data-style="apple_liquid_glass"] .st-surface-muted:not(:where(button)),
+.dark[data-style="apple_liquid_glass"] .dark\:bg-slate-950:not(:where(button, .st-keep-neutral, .rounded-full, .st-canvas)),
+.dark[data-style="apple_liquid_glass"] .dark\:bg-slate-800:not(:where(button, .st-keep-neutral, .rounded-full)) {
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.18),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* Читаемый фон выпадающих списков select option */
+:root[data-style="apple_liquid_glass"] select option,
+:root[data-transparent-blocks="true"] select option {
+  background-color: #f4f8ff;
+  color: #0f172a;
+}
+
+.dark[data-style="apple_liquid_glass"] select option,
+.dark[data-transparent-blocks="true"] select option {
+  background-color: #0f172a;
+  color: #f5f8ff;
+}
+
+/* Разделители и рамки в стиле тонкой кромки стекла */
+:root[data-style="apple_liquid_glass"] .border-slate-200,
+:root[data-style="apple_liquid_glass"] .border-slate-300 {
+  border-color: rgba(255, 255, 255, 0.72);
+}
+
+.dark[data-style="apple_liquid_glass"] .dark\:border-slate-800,
+.dark[data-style="apple_liquid_glass"] .dark\:border-slate-700 {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* Прозрачность вторичных и контурных кнопок в стеклянных режимах */
+:root[data-style="apple_liquid_glass"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .bg-white, .bg-slate-50, .bg-slate-100):not(:where(.st-accent-bg, .st-accent-soft, .bg-slate-900, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)),
+:root[data-transparent-blocks="true"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .bg-white, .bg-slate-50, .bg-slate-100):not(:where(.st-accent-bg, .st-accent-soft, .bg-slate-900, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)) {
+  background-color: color-mix(
+    in srgb,
+    var(--st-surface-base, var(--st-surface)) calc(min(94%, var(--st-block-opacity, 0.42) * 112%)),
+    transparent
+  );
+  backdrop-filter: blur(18px) saturate(205%);
+  -webkit-backdrop-filter: blur(18px) saturate(205%);
+}
+
+.dark[data-style="apple_liquid_glass"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .dark\:bg-slate-800, .dark\:bg-slate-900):not(:where(.st-accent-bg, .st-accent-soft, .dark\:bg-cyan-600, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)),
+.dark[data-transparent-blocks="true"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .dark\:bg-slate-800, .dark\:bg-slate-900):not(:where(.st-accent-bg, .st-accent-soft, .dark\:bg-cyan-600, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)) {
+  background-color: color-mix(
+    in srgb,
+    var(--st-surface-base, var(--st-surface)) calc(min(92%, var(--st-block-opacity, 0.42) * 104%)),
+    transparent
+  );
+  backdrop-filter: blur(18px) saturate(195%);
+  -webkit-backdrop-filter: blur(18px) saturate(195%);
+}
+
+/* ============================================================================
+   ЭФФЕКТ ЗЕРКАЛЬНЫХ БЛИКОВ НА БЛОКАХ И КНОПКАХ (data-block-glare="true")
+   ============================================================================ */
+
+/* Блики и оптическая кромка на блоках и карточках (Light) */
+:root[data-block-glare="true"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+:root[data-block-glare="true"] .bg-white:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)) {
+  background-image:
+    linear-gradient(116deg, transparent 15%, rgba(255, 255, 255, 0.86) 28%, rgba(255, 255, 255, 0.24) 35%, transparent 48%),
+    radial-gradient(130% 85% at 12% -5%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.28) 40%, transparent 68%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.08) 48%, rgba(196, 226, 255, 0.26) 100%);
+  background-size: 230% 230%, 100% 100%, 100% 100%;
+  background-position: 86% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 1.5px 0 1px rgba(255, 255, 255, 0.72),
+    inset 0 -2px 5px rgba(105, 165, 235, 0.22),
+    0 12px 32px -12px rgba(15, 35, 75, 0.18),
+    0 2px 6px rgba(15, 35, 75, 0.06);
+  transition:
+    background-position 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms ease;
+}
+
+:root[data-block-glare="true"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])):hover,
+:root[data-block-glare="true"] .bg-white:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)):hover {
+  background-position: 0% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 2px 1.5px rgba(255, 255, 255, 1),
+    inset 1.5px 0 1.5px rgba(255, 255, 255, 0.82),
+    inset 0 -2px 6px rgba(105, 165, 235, 0.26),
+    0 16px 36px -12px rgba(15, 35, 75, 0.22),
+    0 4px 10px rgba(15, 35, 75, 0.08);
+}
+
+/* Блики и оптическая кромка на блоках и карточках (Dark) */
+.dark[data-block-glare="true"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])),
+.dark[data-block-glare="true"] .dark\:bg-slate-900:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)) {
+  background-image:
+    linear-gradient(116deg, transparent 15%, rgba(255, 255, 255, 0.24) 28%, rgba(255, 255, 255, 0.06) 35%, transparent 48%),
+    radial-gradient(130% 85% at 12% -5%, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.06) 42%, transparent 68%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.02) 50%, rgba(56, 189, 248, 0.12) 100%);
+  background-size: 230% 230%, 100% 100%, 100% 100%;
+  background-position: 86% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.4),
+    inset 1.5px 0 1px rgba(255, 255, 255, 0.18),
+    inset 0 -2px 6px rgba(56, 189, 248, 0.16),
+    0 16px 38px -12px rgba(0, 0, 0, 0.68);
+  transition:
+    background-position 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms ease;
+}
+
+.dark[data-block-glare="true"] .st-surface:not(:where(button, option, .st-keep-white, [class*="bg-gradient"])):hover,
+.dark[data-block-glare="true"] .dark\:bg-slate-900:not(:where(button, a, label, option, .st-keep-white, [class*="bg-gradient"], .rounded-full)):hover {
+  background-position: 0% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 2px 1.5px rgba(255, 255, 255, 0.5),
+    inset 1.5px 0 1.5px rgba(255, 255, 255, 0.24),
+    inset 0 -2px 7px rgba(56, 189, 248, 0.22),
+    0 18px 42px -12px rgba(0, 0, 0, 0.78);
+}
+
+/* Вторичные и контурные кнопки с переливом и зеркальным бликом (Light) */
+:root[data-block-glare="true"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .bg-white, .bg-slate-50, .bg-slate-100):not(:where(.st-accent-bg, .st-accent-soft, .bg-slate-900, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)) {
+  background-image:
+    linear-gradient(115deg, transparent 16%, rgba(255, 255, 255, 0.88) 32%, rgba(255, 255, 255, 0.22) 40%, transparent 54%),
+    radial-gradient(95% 70% at 22% 0%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.24) 54%, transparent 74%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(196, 226, 255, 0.24) 100%);
+  background-size: 230% 230%, 100% 100%, 100% 100%;
+  background-position: 84% 0%, 0 0, 0 0;
+  border-color: rgba(255, 255, 255, 0.86);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 2px rgba(105, 165, 230, 0.24),
+    0 4px 12px -4px rgba(15, 35, 75, 0.14);
+  transition:
+    background-position 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms ease,
+    box-shadow 180ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-block-glare="true"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .bg-white, .bg-slate-50, .bg-slate-100):not(:where(.st-accent-bg, .st-accent-soft, .bg-slate-900, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)):hover:not(:disabled) {
+  background-position: 0% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 1),
+    inset 0 -1.5px 3px rgba(0, 113, 227, 0.2),
+    0 8px 20px -6px rgba(0, 113, 227, 0.24);
+  transform: translateY(-1px);
+}
+
+/* Вторичные и контурные кнопки с бликами (Dark) */
+.dark[data-block-glare="true"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .dark\:bg-slate-800, .dark\:bg-slate-900):not(:where(.st-accent-bg, .st-accent-soft, .dark\:bg-cyan-600, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)) {
+  background-image:
+    linear-gradient(115deg, transparent 16%, rgba(255, 255, 255, 0.36) 32%, rgba(255, 255, 255, 0.1) 40%, transparent 54%),
+    radial-gradient(95% 70% at 22% 0%, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.08) 54%, transparent 74%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.02) 52%, rgba(56, 189, 248, 0.12) 100%);
+  background-size: 230% 230%, 100% 100%, 100% 100%;
+  background-position: 84% 0%, 0 0, 0 0;
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.38),
+    inset 0 -1.5px 2px rgba(56, 189, 248, 0.16),
+    0 6px 16px -6px rgba(0, 0, 0, 0.52);
+  transition:
+    background-position 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms ease,
+    box-shadow 180ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark[data-block-glare="true"] :is(button, a, label):is([class*="border"], .st-surface, .st-surface-muted, .dark\:bg-slate-800, .dark\:bg-slate-900):not(:where(.st-accent-bg, .st-accent-soft, .dark\:bg-cyan-600, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600, [class*="bg-gradient"], .st-keep-white, .st-keep-neutral)):hover:not(:disabled) {
+  background-position: 0% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.52),
+    inset 0 -1.5px 3px rgba(56, 189, 248, 0.26),
+    0 10px 22px -6px rgba(41, 151, 255, 0.28);
+  transform: translateY(-1px);
+}
+
+/* Активная вкладка внутри сегментированных переключателей */
+:root[data-style="apple_liquid_glass"] button.bg-white:not(:where(.st-keep-white)),
+:root[data-transparent-blocks="true"] button.bg-white:not(:where(.st-keep-white)) {
+  background-color: rgba(255, 255, 255, 0.76);
+}
+
+:root[data-block-glare="true"] button.bg-white:not(:where(.st-keep-white)) {
+  background-image:
+    linear-gradient(115deg, transparent 16%, rgba(255, 255, 255, 0.92) 32%, transparent 52%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.42) 100%);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 1),
+    0 3px 10px -3px rgba(15, 35, 75, 0.16);
+}
+
+.dark[data-style="apple_liquid_glass"] button.dark\:bg-slate-800:not(:where(.st-keep-white)),
+.dark[data-transparent-blocks="true"] button.dark\:bg-slate-800:not(:where(.st-keep-white)) {
+  background-color: rgba(255, 255, 255, 0.2);
+}
+
+.dark[data-block-glare="true"] button.dark\:bg-slate-800:not(:where(.st-keep-white)) {
+  background-image:
+    linear-gradient(115deg, transparent 16%, rgba(255, 255, 255, 0.34) 32%, transparent 52%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.06) 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.36),
+    0 4px 12px -4px rgba(0, 0, 0, 0.5);
+}
+
+/* Мягкие акцентные кнопки с бликами (.st-accent-soft) */
+:root[data-block-glare="true"] :is(button, a, div).st-accent-soft {
+  background-image:
+    linear-gradient(115deg, transparent 16%, rgba(255, 255, 255, 0.65) 32%, rgba(255, 255, 255, 0.14) 40%, transparent 54%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(0, 113, 227, 0.08) 100%);
+  background-size: 230% 230%, 100% 100%;
+  background-position: 84% 0%, 0 0;
+  backdrop-filter: blur(18px) saturate(210%);
+  -webkit-backdrop-filter: blur(18px) saturate(210%);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.88),
+    0 4px 14px -4px rgba(0, 113, 227, 0.18);
+  transition: background-position 420ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, transform 160ms ease;
+}
+
+:root[data-block-glare="true"] :is(button, a).st-accent-soft:hover:not(:disabled) {
+  background-position: 0% 0%, 0 0;
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
+    0 8px 20px -4px rgba(0, 113, 227, 0.28);
+  transform: translateY(-1px);
+}
+
+.dark[data-block-glare="true"] :is(button, a, div).st-accent-soft {
+  background-image:
+    linear-gradient(115deg, transparent 16%, rgba(255, 255, 255, 0.28) 32%, rgba(255, 255, 255, 0.06) 40%, transparent 54%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(41, 151, 255, 0.08) 100%);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.34),
+    0 6px 18px -4px rgba(41, 151, 255, 0.28);
+}
+
+.dark[data-block-glare="true"] :is(button, a).st-accent-soft:hover:not(:disabled) {
+  background-position: 0% 0%, 0 0;
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.46),
+    0 10px 22px -4px rgba(41, 151, 255, 0.36);
+  transform: translateY(-1px);
+}
+
+/* Основные цветные CTA-кнопки: цветная прозрачная смола и глянцевый блик */
+:root[data-block-glare="true"] :is(button, a, label):is(.st-accent-bg, .bg-slate-900, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600):not(:where([class*="bg-gradient"])),
+.dark[data-block-glare="true"] :is(button, a, label):is(.st-accent-bg, .dark\:bg-cyan-600, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600):not(:where([class*="bg-gradient"])) {
+  background-image:
+    linear-gradient(115deg, transparent 14%, rgba(255, 255, 255, 0.56) 30%, rgba(255, 255, 255, 0.18) 38%, transparent 52%),
+    radial-gradient(95% 65% at 22% 0%, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.14) 55%, transparent 74%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.04) 49%, rgba(0, 0, 0, 0.1) 51%, rgba(255, 255, 255, 0.18) 100%);
+  background-size: 230% 230%, 100% 100%, 100% 100%;
+  background-position: 84% 0%, 0 0, 0 0;
+  backdrop-filter: blur(16px) saturate(210%);
+  -webkit-backdrop-filter: blur(16px) saturate(210%);
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.84),
+    inset 0 -1.5px 3px rgba(0, 18, 52, 0.26),
+    0 8px 20px -6px rgba(0, 113, 227, 0.42);
+  transition:
+    background-position 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms ease,
+    box-shadow 180ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-style="apple_liquid_glass"] .st-accent-bg,
+.dark[data-style="apple_liquid_glass"] .st-accent-bg {
+  background-color: rgba(0, 113, 227, 0.78);
+}
+
+:root[data-style="apple_liquid_glass"] .st-accent-bg:hover,
+.dark[data-style="apple_liquid_glass"] .st-accent-bg:hover {
+  background-color: rgba(0, 113, 227, 0.88);
+}
+
+:root[data-style="apple_liquid_glass"] :is(button, a).bg-slate-900 {
+  background-color: rgba(15, 28, 56, 0.78);
+}
+
+:root[data-style="apple_liquid_glass"] :is(button, a).bg-cyan-600,
+.dark[data-style="apple_liquid_glass"] :is(button, a).dark\:bg-cyan-600,
+.dark[data-style="apple_liquid_glass"] :is(button, a).bg-cyan-600 {
+  background-color: rgba(8, 138, 178, 0.78);
+}
+
+:root[data-style="apple_liquid_glass"] :is(button, a).bg-emerald-600,
+.dark[data-style="apple_liquid_glass"] :is(button, a).bg-emerald-600 {
+  background-color: rgba(5, 150, 105, 0.78);
+}
+
+:root[data-style="apple_liquid_glass"] :is(button, a).bg-rose-600,
+.dark[data-style="apple_liquid_glass"] :is(button, a).bg-rose-600 {
+  background-color: rgba(225, 29, 72, 0.8);
+}
+
+:root[data-style="apple_liquid_glass"] :is(button, a).bg-amber-600,
+.dark[data-style="apple_liquid_glass"] :is(button, a).bg-amber-600 {
+  background-color: rgba(217, 119, 6, 0.82);
+}
+
+:root[data-block-glare="true"] :is(button, a, label):is(.st-accent-bg, .bg-slate-900, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600):not(:where([class*="bg-gradient"])):hover:not(:disabled),
+.dark[data-block-glare="true"] :is(button, a, label):is(.st-accent-bg, .dark\:bg-cyan-600, .bg-cyan-600, .bg-emerald-600, .bg-rose-600, .bg-amber-600, .bg-blue-600, .bg-indigo-600):not(:where([class*="bg-gradient"])):hover:not(:disabled) {
+  background-position: 0% 0%, 0 0, 0 0;
+  box-shadow:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.94),
+    inset 0 -1.5px 3px rgba(0, 18, 52, 0.28),
+    0 12px 26px -6px rgba(0, 113, 227, 0.54);
+  transform: translateY(-1px);
+}
+
+:root[data-block-glare="true"] :is(button, a, label):active:not(:disabled),
+.dark[data-block-glare="true"] :is(button, a, label):active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Visual Tofu soft matte sculptural cards */
+:root[data-style="visual_tofu"] .st-surface,
+:root[data-style="visual_tofu"] .bg-white:not(.st-keep-white) {
+  box-shadow: 0 10px 26px -14px rgba(45, 40, 32, 0.11);
+}
+
+/* Hyperminimal crisp 4px geometry */
+:root[data-style="hyperminimal"] .rounded-xl,
+:root[data-style="hyperminimal"] .rounded-2xl {
+  border-radius: 0.375rem;
+}
+
+/* Apple Site crisp display tracking */
+:root[data-style="apple_site"] h1,
+:root[data-style="apple_site"] h2,
+:root[data-style="apple_site"] .font-display {
+  letter-spacing: -0.02em;
+}
+
+/* GTA VI display character */
+:root[data-style="gta_vi"] h1,
+:root[data-style="gta_vi"] h2,
+:root[data-style="gta_vi"] .font-display {
+  letter-spacing: 0.01em;
+}
+
+:root[data-has-bg="true"]:not([data-style="apple_liquid_glass"]):not([data-transparent-blocks="true"]) .st-surface {
   background-color: color-mix(in srgb, var(--st-surface) 88%, transparent);
   backdrop-filter: blur(8px);
 }
 
-:root[data-has-bg="true"] .st-surface-muted {
+:root[data-has-bg="true"]:not([data-style="apple_liquid_glass"]):not([data-transparent-blocks="true"]) .st-surface-muted {
   background-color: color-mix(in srgb, var(--st-surface-muted) 84%, transparent);
   backdrop-filter: blur(6px);
 }
@@ -315,38 +906,53 @@
   background: linear-gradient(135deg, var(--st-hero-from) 0%, var(--st-hero-via) 55%, var(--st-hero-to) 100%);
 }
 
-/* Warm cultural backdrop tint for main workspace cards when using slate utility classes */
-:root[data-style="slavic"] .bg-slate-50:not(.st-keep-neutral),
-:root[data-style="japanese"] .bg-slate-50:not(.st-keep-neutral) {
+/* Theme palette propagation for main workspace slate cards */
+:root[data-style="apple_site"]:not([data-transparent-blocks="true"]) .bg-slate-50:not(.st-keep-neutral),
+:root[data-style="gta_vi"]:not([data-transparent-blocks="true"]) .bg-slate-50:not(.st-keep-neutral),
+:root[data-style="hyperminimal"]:not([data-transparent-blocks="true"]) .bg-slate-50:not(.st-keep-neutral),
+:root[data-style="digital_folklore"]:not([data-transparent-blocks="true"]) .bg-slate-50:not(.st-keep-neutral),
+:root[data-style="visual_tofu"]:not([data-transparent-blocks="true"]) .bg-slate-50:not(.st-keep-neutral) {
   background-color: var(--st-surface-muted);
 }
 
-:root[data-style="slavic"] .bg-white:not(.st-keep-white),
-:root[data-style="japanese"] .bg-white:not(.st-keep-white) {
+:root[data-style="apple_site"]:not([data-transparent-blocks="true"]) .bg-white:not(.st-keep-white),
+:root[data-style="gta_vi"]:not([data-transparent-blocks="true"]) .bg-white:not(.st-keep-white),
+:root[data-style="hyperminimal"]:not([data-transparent-blocks="true"]) .bg-white:not(.st-keep-white),
+:root[data-style="digital_folklore"]:not([data-transparent-blocks="true"]) .bg-white:not(.st-keep-white),
+:root[data-style="visual_tofu"]:not([data-transparent-blocks="true"]) .bg-white:not(.st-keep-white) {
   background-color: var(--st-surface);
 }
 
-:root[data-style="slavic"] .border-slate-200,
-:root[data-style="japanese"] .border-slate-200,
-:root[data-style="viking"] .border-slate-200 {
+:root[data-style="apple_site"] .border-slate-200,
+:root[data-style="gta_vi"] .border-slate-200,
+:root[data-style="hyperminimal"] .border-slate-200,
+:root[data-style="digital_folklore"] .border-slate-200,
+:root[data-style="visual_tofu"] .border-slate-200 {
   border-color: var(--st-border);
 }
 
-.dark[data-style="slavic"] .dark\:bg-slate-950,
-.dark[data-style="japanese"] .dark\:bg-slate-950,
-.dark[data-style="viking"] .dark\:bg-slate-950 {
+.dark[data-style="apple_liquid_glass"] .st-canvas.dark\:bg-slate-950,
+.dark[data-style="apple_site"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-950,
+.dark[data-style="gta_vi"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-950,
+.dark[data-style="hyperminimal"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-950,
+.dark[data-style="digital_folklore"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-950,
+.dark[data-style="visual_tofu"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-950 {
   background-color: var(--st-bg);
 }
 
-.dark[data-style="slavic"] .dark\:bg-slate-900,
-.dark[data-style="japanese"] .dark\:bg-slate-900,
-.dark[data-style="viking"] .dark\:bg-slate-900 {
+.dark[data-style="apple_site"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-900,
+.dark[data-style="gta_vi"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-900,
+.dark[data-style="hyperminimal"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-900,
+.dark[data-style="digital_folklore"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-900,
+.dark[data-style="visual_tofu"]:not([data-transparent-blocks="true"]) .dark\:bg-slate-900 {
   background-color: var(--st-surface);
 }
 
-.dark[data-style="slavic"] .dark\:border-slate-800,
-.dark[data-style="japanese"] .dark\:border-slate-800,
-.dark[data-style="viking"] .dark\:border-slate-800 {
+.dark[data-style="apple_site"] .dark\:border-slate-800,
+.dark[data-style="gta_vi"] .dark\:border-slate-800,
+.dark[data-style="hyperminimal"] .dark\:border-slate-800,
+.dark[data-style="digital_folklore"] .dark\:border-slate-800,
+.dark[data-style="visual_tofu"] .dark\:border-slate-800 {
   border-color: var(--st-border);
 }
 
