@@ -325,14 +325,14 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
           </span>
 
           <span className="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-cyan-300">
-            {cfg.sensorsNumber} канализ. · {cfg.bandPassFilter ? `${cfg.bandPassLowHz}–${cfg.bandPassHighHz} Гц` : 'Без BP'}
-            {cfg.bandStopFilter ? ` · Notch ${cfg.bandStopFreqHz} Гц` : ''}
+            Каналов: {cfg.sensorsNumber} · {cfg.bandPassFilter ? `${cfg.bandPassLowHz}–${cfg.bandPassHighHz} Гц` : 'Без полос. фильтра'}
+            {cfg.bandStopFilter ? ` · Режектор ${cfg.bandStopFreqHz} Гц` : ''}
           </span>
 
           {ch1 && (
             <span className="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-200">
-              CH1: {ch1.currentRmsUv.toFixed(0)} мкВ
-              {ch2 ? ` · CH2: ${ch2.currentRmsUv.toFixed(0)} мкВ` : ''}
+              К1: {ch1.currentRmsUv.toFixed(0)} мкВ
+              {ch2 ? ` · К2: ${ch2.currentRmsUv.toFixed(0)} мкВ` : ''}
             </span>
           )}
 
@@ -344,7 +344,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                   : 'border-rose-500/60 bg-rose-950/50 text-rose-300'
               }`}
             >
-              {ch1.batteryV.toFixed(2)} V
+              {ch1.batteryV.toFixed(2)} В
             </span>
           ) : null}
 
@@ -426,13 +426,13 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                     onClick={() => handleConnectTransport('web_serial')}
                     title={
                       caps.webSerial
-                        ? 'Подключить ELEMYO USB Приёмник (1,000,000 baud, кадры 246 байт)'
-                        : 'Web Serial доступен в Chrome / Edge на ПК'
+                        ? 'Подключить USB-приёмник ELEMYO (1 000 000 бод, кадры 246 байт)'
+                        : 'Последовательный порт браузера доступен в Chrome / Edge на ПК'
                     }
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     <Usb className="w-3.5 h-3.5" />
-                    <span>USB Приёмник (1 Mbps)</span>
+                    <span>USB-приёмник (1 Мбит/с)</span>
                   </button>
                   <button
                     type="button"
@@ -440,13 +440,13 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                     onClick={() => handleConnectTransport('web_bluetooth')}
                     title={
                       caps.webBluetooth
-                        ? 'Прямой Web Bluetooth GATT'
-                        : 'Web Bluetooth недоступен в этом контексте — используйте USB или Штатный BT'
+                        ? 'Прямое подключение по Bluetooth (браузер)'
+                        : 'Bluetooth в браузере недоступен — используйте USB или Штатный Bluetooth'
                     }
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     <Bluetooth className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Web BLE</span>
+                    <span>Bluetooth (браузер)</span>
                   </button>
                   <button
                     type="button"
@@ -455,7 +455,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Штатный BT</span>
+                    <span>Штатный Bluetooth</span>
                   </button>
                 </>
               ) : (
@@ -482,7 +482,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 }`}
               >
                 {rt.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                <span>{rt.paused ? 'Play' : 'Pause'}</span>
+                <span>{rt.paused ? 'Продолжить' : 'Пауза'}</span>
               </button>
 
               <button
@@ -491,7 +491,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
-                <span>Refresh</span>
+                <span>Обновить</span>
               </button>
             </div>
 
@@ -520,7 +520,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                     className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-600/60 bg-emerald-950/40 text-emerald-300 text-xs font-mono cursor-pointer hover:bg-emerald-900/50"
                   >
                     <Download className="w-3 h-3" />
-                    <span>.txt</span>
+                    <span>Скачать .txt</span>
                   </button>
                   <button
                     type="button"
@@ -528,7 +528,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                     className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-cyan-600/60 bg-cyan-950/40 text-cyan-300 text-xs font-mono cursor-pointer hover:bg-cyan-900/50"
                   >
                     <Download className="w-3 h-3" />
-                    <span>.bin</span>
+                    <span>Скачать .bin</span>
                   </button>
                 </>
               )}
@@ -581,7 +581,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
           {/* ROW 2: Official config.ini & DSP Signal Controls */}
           <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400">Sensors:</span>
+              <span className="text-slate-400">Датчики:</span>
               <select
                 value={cfg.sensorsNumber}
                 onChange={(e) =>
@@ -609,7 +609,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 }
                 className="accent-cyan-500"
               />
-              <span className="font-mono text-cyan-300">RAW EMG</span>
+              <span className="font-mono text-cyan-300">Сырой ЭМГ</span>
             </label>
 
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -624,7 +624,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 }
                 className="accent-cyan-500"
               />
-              <span className="font-mono text-sky-300">RECTIFICATION</span>
+              <span className="font-mono text-sky-300">Выпрямление</span>
             </label>
 
             <div className="flex items-center gap-1.5">
@@ -635,9 +635,11 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                   onChange={(e) => myoBlueRuntime.updateConfig({ envelope: e.target.checked })}
                   className="accent-red-500"
                 />
-                <span className="font-mono text-red-400">ENVELOPE</span>
+                <span className="font-mono text-red-400">Огибающая</span>
               </label>
-              <span className="text-[11px] text-slate-400">α:</span>
+              <span className="text-[11px] text-slate-400" title="Коэффициент сглаживания огибающей">
+                Сглаж. α:
+              </span>
               <input
                 type="number"
                 step="0.01"
@@ -654,16 +656,21 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <label className="inline-flex items-center gap-1 cursor-pointer">
+              <label
+                className="inline-flex items-center gap-1 cursor-pointer"
+                title="Среднеквадратичное значение (СКЗ / RMS)"
+              >
                 <input
                   type="checkbox"
                   checked={cfg.rms}
                   onChange={(e) => myoBlueRuntime.updateConfig({ rms: e.target.checked })}
                   className="accent-emerald-500"
                 />
-                <span className="font-mono text-emerald-400">RMS</span>
+                <span className="font-mono text-emerald-400">СКЗ</span>
               </label>
-              <span className="text-[11px] text-slate-400">Int(s):</span>
+              <span className="text-[11px] text-slate-400" title="Интервал усреднения в секундах">
+                Окно (с):
+              </span>
               <input
                 type="number"
                 step="0.1"
@@ -678,7 +685,10 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <label className="inline-flex items-center gap-1 cursor-pointer">
+              <label
+                className="inline-flex items-center gap-1 cursor-pointer"
+                title="Режекторный фильтр сетевой помехи 50/60 Гц"
+              >
                 <input
                   type="checkbox"
                   checked={cfg.bandStopFilter}
@@ -687,7 +697,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                   }
                   className="accent-amber-500"
                 />
-                <span className="font-mono text-amber-300">BANDSTOP</span>
+                <span className="font-mono text-amber-300">Режекторный</span>
               </label>
               <select
                 value={cfg.bandStopFreqHz}
@@ -698,13 +708,16 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 }
                 className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 font-mono text-xs"
               >
-                <option value={50}>50 Hz</option>
-                <option value={60}>60 Hz</option>
+                <option value={50}>50 Гц</option>
+                <option value={60}>60 Гц</option>
               </select>
             </div>
 
             <div className="flex items-center gap-1.5">
-              <label className="inline-flex items-center gap-1 cursor-pointer">
+              <label
+                className="inline-flex items-center gap-1 cursor-pointer"
+                title="Полосовой фильтр частот сигнала (Гц)"
+              >
                 <input
                   type="checkbox"
                   checked={cfg.bandPassFilter}
@@ -713,7 +726,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                   }
                   className="accent-cyan-500"
                 />
-                <span className="font-mono text-cyan-300">BANDPASS</span>
+                <span className="font-mono text-cyan-300">Полосовой</span>
               </label>
               <input
                 type="number"
@@ -738,11 +751,11 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 title="Верхняя частота среза (Гц)"
                 className="w-14 px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 font-mono text-xs"
               />
-              <span className="text-[11px] text-slate-400">Hz</span>
+              <span className="text-[11px] text-slate-400">Гц</span>
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400">Y:</span>
+              <span className="text-slate-400">Шкала Y:</span>
               <select
                 value={cfg.yRangeUv}
                 onChange={(e) =>
@@ -762,10 +775,10 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                 type="button"
                 onClick={() => myoBlueRuntime.resetConfigToDefaults()}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] cursor-pointer"
-                title="Сбросить все параметры к config.ini ELEMYO MYOblue-GUI"
+                title="Сбросить все параметры к заводским настройкам MYOblue-GUI"
               >
                 <RotateCcw className="w-3 h-3 text-slate-400" />
-                <span>config.ini</span>
+                <span>Сброс настроек</span>
               </button>
               {device && onDeviceUpdated && (
                 <button
@@ -806,7 +819,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                           style={{ backgroundColor: ch.color }}
                           className="px-2 py-0.5 rounded font-bold text-white shadow-sm"
                         >
-                          MYO #{ch.sensorIndex + 1}
+                          Датчик №{ch.sensorIndex + 1}
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
@@ -818,16 +831,16 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                           }`}
                         >
                           <BatteryCharging className="w-3 h-3" />
-                          <span>BATTERY: {ch.batteryV > 0 ? `${ch.batteryV.toFixed(2)} V` : '—'}</span>
+                          <span>Заряд: {ch.batteryV > 0 ? `${ch.batteryV.toFixed(2)} В` : '—'}</span>
                         </span>
                         <span className="text-emerald-400">
-                          RMS: {ch.currentRmsUv.toFixed(0)} мкВ
+                          СКЗ: {ch.currentRmsUv.toFixed(0)} мкВ
                         </span>
                         <span className="text-red-400">
-                          ENV: {ch.currentEnvelopeUv.toFixed(0)} мкВ
+                          Огиб.: {ch.currentEnvelopeUv.toFixed(0)} мкВ
                         </span>
                         <span className="text-slate-400 hidden sm:inline">
-                          PEAK: {ch.peakUv.toFixed(0)} мкВ
+                          Пик: {ch.peakUv.toFixed(0)} мкВ
                         </span>
                       </div>
 
@@ -893,10 +906,10 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                         )}
                       </svg>
                       <div className="absolute right-1.5 top-1 text-[9px] font-mono text-slate-500 pointer-events-none">
-                        +{yMax} µV
+                        +{yMax} мкВ
                       </div>
                       <div className="absolute right-1.5 bottom-0.5 text-[9px] font-mono text-slate-500 pointer-events-none">
-                        {yMin} µV
+                        {yMin} мкВ
                       </div>
                     </div>
                   </div>
@@ -909,7 +922,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
               {/* Bar Histogram */}
               <div className="rounded-lg bg-slate-900 border border-slate-800 p-3 space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Гистограмма активности (RMS × 2)</span>
+                  <span className="font-semibold text-slate-200">Гистограмма активности (СКЗ × 2)</span>
                   <span className="font-mono text-[10px] text-slate-400">мкВ</span>
                 </div>
                 <div className="h-28 flex items-end gap-2 px-2 pt-3 pb-1 rounded bg-[#060b16] border border-slate-800">
@@ -931,7 +944,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                           />
                         </div>
                         <span className="text-[10px] font-mono text-slate-400">
-                          #{ch.sensorIndex + 1}
+                          №{ch.sensorIndex + 1}
                         </span>
                       </div>
                     );
@@ -956,7 +969,7 @@ export const MyoBlueControlPanel: React.FC<MyoBlueControlPanelProps> = ({
                     >
                       {rt.channels.map((c) => (
                         <option key={c.sensorIndex} value={c.sensorIndex}>
-                          Sensor #{c.sensorIndex + 1}
+                          Датчик №{c.sensorIndex + 1}
                         </option>
                       ))}
                     </select>

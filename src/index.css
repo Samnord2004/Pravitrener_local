@@ -101,9 +101,11 @@
 
     /* Стиль GTA VI: Закат Вайс-Сити, фламинго, терракота и бирюза Леониды */
     --st-bg: #fff5f0;
-    --st-surface: #ffffff;
+    --st-surface: #fff9f7;
+    --st-surface-base: #fff9f7;
     --st-surface-muted: #fceae3;
-    --st-border: #f2cfc2;
+    --st-surface-muted-base: #fceae3;
+    --st-border: #f0c2b8;
     --st-text: #1c1026;
     --st-muted: #6e5568;
     --st-accent: #d91b6b;
@@ -121,13 +123,15 @@
   .dark[data-style="gta_vi"] {
     --st-bg: #11091c;
     --st-surface: #1b1029;
+    --st-surface-base: #1b1029;
     --st-surface-muted: #26173a;
-    --st-border: #3a2354;
+    --st-surface-muted-base: #26173a;
+    --st-border: #482968;
     --st-text: #fbf4ff;
-    --st-muted: #c2aacf;
+    --st-muted: #cbb4db;
     --st-accent: #ff4d94;
     --st-accent-hover: #ff69a5;
-    --st-accent-soft: rgba(255, 77, 148, 0.18);
+    --st-accent-soft: rgba(255, 77, 148, 0.22);
     --st-accent-text: #ff7fb3;
     --st-secondary: #2dd4bf;
     --st-gold: #ff8c42;
@@ -845,11 +849,24 @@
   letter-spacing: -0.02em;
 }
 
-/* GTA VI display character */
+/* GTA VI display character & clean Vice City accent styling */
 :root[data-style="gta_vi"] h1,
 :root[data-style="gta_vi"] h2,
 :root[data-style="gta_vi"] .font-display {
   letter-spacing: 0.01em;
+}
+
+:root[data-style="gta_vi"] .st-ornament-bar {
+  height: 5px;
+}
+
+:root[data-style="gta_vi"] .st-accent-bg {
+  background-image: linear-gradient(125deg, #d91b6b 0%, #ea580c 100%);
+  color: #ffffff;
+}
+
+:root[data-style="gta_vi"] .st-accent-bg:hover:not(:disabled) {
+  filter: brightness(1.07);
 }
 
 :root[data-has-bg="true"]:not([data-style="apple_liquid_glass"]):not([data-transparent-blocks="true"]) .st-surface {

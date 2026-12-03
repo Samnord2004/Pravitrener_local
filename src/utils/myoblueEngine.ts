@@ -545,7 +545,7 @@ class MyoBlueRuntimeManager {
   private playbackPlaying = false;
   private playbackTimer: ReturnType<typeof setInterval> | null = null;
   private logs: { ts: string; text: string }[] = [
-    { ts: new Date().toTimeString().slice(0, 8), text: 'MYOblue-GUI модуль готов (1000 Hz · config.ini применён)' },
+    { ts: new Date().toTimeString().slice(0, 8), text: 'Модуль MYOblue-GUI готов (1000 Гц · заводские настройки применены)' },
   ];
   private listeners = new Set<(snap: MyoBlueRuntimeSnapshot) => void>();
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -793,7 +793,7 @@ class MyoBlueRuntimeManager {
     this.config = normalizeMyoBlueConfig(DEFAULT_MYOBLUE_GUI_CONFIG);
     this.rebuildFilterCoeffs();
     saveMyoBlueConfig(this.config);
-    this.addLog('Настройки сброшены к заводскому config.ini MYOblue-GUI');
+    this.addLog('Настройки сброшены к заводским параметрам MYOblue-GUI');
     if (!fromBroadcast) {
       this.postBroadcast({ kind: 'CMD', senderId: this.windowId, cmd: 'resetConfigToDefaults' });
     }
@@ -802,7 +802,7 @@ class MyoBlueRuntimeManager {
 
   setPaused(paused: boolean, fromBroadcast = false) {
     this.paused = paused;
-    this.addLog(paused ? 'Пауза отображения графиков (Pause ON)' : 'Возобновление отображения (Pause OFF)');
+    this.addLog(paused ? 'Пауза отображения графиков (включена)' : 'Возобновление отображения графиков');
     if (!fromBroadcast) {
       this.postBroadcast({ kind: 'CMD', senderId: this.windowId, cmd: 'setPaused', payload: paused });
     }
@@ -829,7 +829,7 @@ class MyoBlueRuntimeManager {
         })),
       };
     }
-    this.addLog('Буферы и счётчики сокращений очищены (Refresh)');
+    this.addLog('Буферы и счётчики сокращений очищены');
     if (!fromBroadcast) {
       this.postBroadcast({ kind: 'CMD', senderId: this.windowId, cmd: 'refresh' });
     }

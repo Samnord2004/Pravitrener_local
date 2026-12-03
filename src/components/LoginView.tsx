@@ -8,10 +8,16 @@ import {
   ArrowLeft,
   Smartphone,
   Scale,
+  Palette,
 } from 'lucide-react';
-import type { BrandAboutInfo, LegalAgreementDoc, UserAccount } from '../types';
+import type { BrandAboutInfo, LegalAgreementDoc, StudioStyleTheme, UserAccount } from '../types';
 import { apiRequest, setAuthToken } from '../utils/api';
 import { DEFAULT_BRAND_ABOUT } from '../utils/brandAbout';
+import {
+  GTA_VI_SPLASH_IMAGE,
+  STYLE_THEME_OPTIONS,
+  getInitialStyleTheme,
+} from '../utils/themes';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AndroidAppsModal } from './AndroidAppsModal';
 import { LegalAgreementsModal } from './LegalAgreementsModal';
@@ -27,6 +33,8 @@ interface LoginViewProps {
   onSuccess: (user: UserAccount) => void;
   sessionNotice?: string;
   brandAbout?: BrandAboutInfo;
+  styleTheme?: StudioStyleTheme;
+  onSelectStyleTheme?: (style: StudioStyleTheme) => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
@@ -34,6 +42,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onSuccess,
   sessionNotice,
   brandAbout,
+  styleTheme,
+  onSelectStyleTheme,
 }) => {
   const [publicBrand, setPublicBrand] = useState<BrandAboutInfo>(
     brandAbout || DEFAULT_BRAND_ABOUT
@@ -190,8 +200,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
+  const activeStyleTheme = styleTheme ?? getInitialStyleTheme();
+  const isGtaVi = activeStyleTheme === 'gta_vi';
   const logoSrc = publicBrand.logoUrl || DEFAULT_BRAND_ABOUT.logoUrl!;
-  const heroBgSrc = publicBrand.homeHeroImageUrl || DEFAULT_BRAND_ABOUT.homeHeroImageUrl!;
+  const heroBgSrc = isGtaVi
+    ? GTA_VI_SPLASH_IMAGE
+    : publicBrand.homeHeroImageUrl || DEFAULT_BRAND_ABOUT.homeHeroImageUrl!;
   const heroBadge = publicBrand.homeBadge || DEFAULT_BRAND_ABOUT.homeBadge!;
   const heroTitle = publicBrand.homeTitle || DEFAULT_BRAND_ABOUT.homeTitle!;
   const heroSubtitle = publicBrand.homeSubtitle || DEFAULT_BRAND_ABOUT.homeSubtitle!;
@@ -210,9 +224,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
             src={heroBgSrc}
             alt={publicBrand.brandName || 'ЭТАЛОН ПРАВИЛО'}
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover object-center opacity-70"
+            className={`absolute inset-0 w-full h-full object-cover object-center ${
+              isGtaVi ? 'opacity-90' : 'opacity-70'
+            }`}
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/35" />
+          <div
+            className={`absolute inset-0 ${
+              isGtaVi
+                ? 'bg-gradient-to-t from-[#1a0826]/92 via-[#421038]/35 to-[#0d3b42]/35'
+                : 'bg-gradient-to-t from-black/85 via-black/35 to-black/35'
+            }`}
+          />
 
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
             <div className="h-11 rounded-xl bg-white/95 px-3 py-1.5 flex items-center shadow-sm shrink-0">
@@ -236,7 +258,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
 
           <div className="relative z-10 max-w-xl mt-12">
-            <p className="text-xs font-mono uppercase tracking-widest text-amber-300 mb-3">
+            <p
+              className={`text-xs font-mono uppercase tracking-widest mb-3 ${
+                isGtaVi ? 'text-[#ff8ec4]' : 'text-amber-300'
+              }`}
+            >
               {heroBadge}
             </p>
             <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
@@ -405,6 +431,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <Scale className="w-3.5 h-3.5 st-accent-text" />
                     <span>Юридические соглашения и политика конфиденциальности</span>
                   </button>
+                  {onSelectStyleTheme && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-xs st-muted flex items-center gap-1.5">
+                        <Palette className="w-3.5 h-3.5 st-accent-text shrink-0" />
+                        <span>Оформление:</span>
+                      </span>
+                      <select
+                        aria-label="Стиль оформления экрана входа"
+                        value={activeStyleTheme}
+                        onChange={(e) => onSelectStyleTheme(e.target.value as StudioStyleTheme)}
+                        className="px-2.5 py-1.5 rounded-lg border st-border st-surface-muted text-xs font-medium focus:outline-none cursor-pointer"
+                      >
+                        {STYLE_THEME_OPTIONS.map((opt) => (
+                          <option
+                            key={opt.id}
+                            value={opt.id}
+                            className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                          >
+                            {opt.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </>
             ) : (

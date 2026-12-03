@@ -68,8 +68,15 @@ export const STYLE_THEME_OPTIONS: StyleThemeOption[] = [
   },
 ];
 
+export const GTA_VI_SPLASH_IMAGE = '/src/assets/images/gta_vi_splash_sunset_1796316293418.jpg';
+export const GTA_VI_BG_OCEAN_DRIVE = '/src/assets/images/gta_vi_bg_ocean_drive_1796316294712.jpg';
+export const GTA_VI_BG_LEONIDA_PALMS = '/src/assets/images/gta_vi_bg_leonida_palms_1796316294735.jpg';
+
 export const BACKGROUND_PRESETS: { id: string; label: string; url: string }[] = [
   { id: 'none', label: 'Без фона', url: '' },
+  { id: 'gta_ocean_drive', label: 'GTA VI · Оушен-Драйв', url: GTA_VI_BG_OCEAN_DRIVE },
+  { id: 'gta_leonida_palms', label: 'GTA VI · Пальмы Леониды', url: GTA_VI_BG_LEONIDA_PALMS },
+  { id: 'gta_sunset_splash', label: 'GTA VI · Закат Вайс-Сити', url: GTA_VI_SPLASH_IMAGE },
   { id: 'dragon', label: 'Дракон', url: '/assets/aistudio/IMG_6064_172a7fc2.JPG' },
   { id: 'studio', label: 'Зал ПравИло', url: '/src/assets/images/studio_hero_pravilo_1795103073467.jpg' },
 ];
@@ -78,6 +85,7 @@ export const STYLE_STORAGE_KEY = 'atlant_style_theme';
 export const THEME_STORAGE_KEY = 'atlant_theme';
 export const BG_IMAGE_STORAGE_KEY = 'atlant_bg_image';
 export const BG_OPACITY_STORAGE_KEY = 'atlant_bg_opacity';
+export const BG_AUTO_THEME_STORAGE_KEY = 'atlant_bg_auto_theme';
 export const BLOCK_OPACITY_STORAGE_KEY = 'atlant_block_opacity';
 export const BLOCK_GLARE_STORAGE_KEY = 'atlant_block_glare';
 export const MIN_BLOCK_OPACITY = 0.12;
@@ -90,8 +98,19 @@ export interface BlockAppearanceSettings {
   isCustomGlare: boolean;
 }
 
+export function getStyleDefaultBackground(
+  styleTheme: StudioStyleTheme
+): { imageUrl: string; opacity: number } | null {
+  if (styleTheme === 'gta_vi') {
+    return { imageUrl: GTA_VI_BG_OCEAN_DRIVE, opacity: 0.42 };
+  }
+  return null;
+}
+
 export function getDefaultBlockOpacity(styleTheme: StudioStyleTheme): number {
-  return styleTheme === 'apple_liquid_glass' ? 0.38 : 1;
+  if (styleTheme === 'apple_liquid_glass') return 0.38;
+  if (styleTheme === 'gta_vi') return 0.86;
+  return 1;
 }
 
 export function getDefaultBlockGlare(styleTheme: StudioStyleTheme): boolean {

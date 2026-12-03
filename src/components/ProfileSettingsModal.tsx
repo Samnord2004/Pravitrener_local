@@ -1166,13 +1166,21 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                           setBgUrlInput(preset.url);
                           setBgMsg(preset.url ? `Установлен фон: ${preset.label}` : 'Фон отключён');
                         }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border transition-colors ${
                           isSelected
                             ? 'st-accent-bg border-transparent'
                             : 'st-surface st-border hover:opacity-90'
                         }`}
                       >
-                        {preset.label}
+                        {preset.url && (
+                          <img
+                            src={preset.url}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-5 h-3.5 rounded-sm object-cover border border-black/15 shrink-0"
+                          />
+                        )}
+                        <span>{preset.label}</span>
                       </button>
                     );
                   })}

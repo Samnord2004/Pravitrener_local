@@ -75,6 +75,7 @@ import {
   setAuthToken,
 } from './utils/api';
 import {
+  BG_AUTO_THEME_STORAGE_KEY,
   STYLE_THEME_OPTIONS,
   applyBackgroundSettingsToDom,
   applyBlockAppearanceToDom,
@@ -89,6 +90,7 @@ import {
   getInitialBlockAppearance,
   getInitialStyleTheme,
   getInitialTabFontScales,
+  getStyleDefaultBackground,
   MAX_FONT_SCALE,
   MIN_FONT_SCALE,
   saveTabFontScales,
@@ -259,8 +261,35 @@ export default function App() {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [styleTheme, setStyleTheme] = useState<StudioStyleTheme>(() => getInitialStyleTheme());
-  const [bgImage, setBgImage] = useState<string>(() => getInitialBackgroundSettings().imageUrl);
-  const [bgOpacity, setBgOpacity] = useState<number>(() => getInitialBackgroundSettings().opacity);
+  const [bgImage, setBgImage] = useState<string>(() => {
+    const initialBg = getInitialBackgroundSettings().imageUrl;
+    if (initialBg) return initialBg;
+    const initStyle = getInitialStyleTheme();
+    const defaultBg = getStyleDefaultBackground(initStyle);
+    try {
+      if (defaultBg && localStorage.getItem('atlant_bg_user_cleared') !== '1') {
+        localStorage.setItem(BG_AUTO_THEME_STORAGE_KEY, initStyle);
+        return defaultBg.imageUrl;
+      }
+    } catch {
+      if (defaultBg) return defaultBg.imageUrl;
+    }
+    return '';
+  });
+  const [bgOpacity, setBgOpacity] = useState<number>(() => {
+    const initialBg = getInitialBackgroundSettings();
+    if (initialBg.imageUrl) return initialBg.opacity;
+    const initStyle = getInitialStyleTheme();
+    const defaultBg = getStyleDefaultBackground(initStyle);
+    try {
+      if (defaultBg && localStorage.getItem('atlant_bg_user_cleared') !== '1') {
+        return defaultBg.opacity;
+      }
+    } catch {
+      if (defaultBg) return defaultBg.opacity;
+    }
+    return initialBg.opacity;
+  });
   const [blockAppearance, setBlockAppearance] = useState<BlockAppearanceSettings>(() =>
     getInitialBlockAppearance(getInitialStyleTheme())
   );
@@ -348,6 +377,55 @@ export default function App() {
   useEffect(() => {
     applyBackgroundSettingsToDom(bgImage, bgOpacity);
   }, [bgImage, bgOpacity]);
+
+  const handleSelectStyleTheme = useCallback(
+    (nextStyle: StudioStyleTheme) => {
+      setStyleTheme(nextStyle);
+      const defaultBg = getStyleDefaultBackground(nextStyle);
+      let userCleared = false;
+      let autoTheme: string | null = null;
+      try {
+        userCleared = localStorage.getItem('atlant_bg_user_cleared') === '1';
+        autoTheme = localStorage.getItem(BG_AUTO_THEME_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+
+      if (defaultBg) {
+        if ((!bgImage || Boolean(autoTheme)) && !userCleared) {
+          setBgImage(defaultBg.imageUrl);
+          setBgOpacity(defaultBg.opacity);
+          try {
+            localStorage.setItem(BG_AUTO_THEME_STORAGE_KEY, nextStyle);
+          } catch {
+            // ignore
+          }
+        }
+      } else if (autoTheme) {
+        setBgImage('');
+        try {
+          localStorage.removeItem(BG_AUTO_THEME_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [bgImage]
+  );
+
+  const handleChangeBgImage = useCallback((nextUrl: string) => {
+    setBgImage(nextUrl);
+    try {
+      localStorage.removeItem(BG_AUTO_THEME_STORAGE_KEY);
+      if (!nextUrl.trim()) {
+        localStorage.setItem('atlant_bg_user_cleared', '1');
+      } else {
+        localStorage.removeItem('atlant_bg_user_cleared');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     if (data?.equipment) {
@@ -1240,6 +1318,8 @@ export default function App() {
       <LoginView
         sessionNotice={sessionNotice}
         brandAbout={data?.brandAbout || publicBrandAbout}
+        styleTheme={styleTheme}
+        onSelectStyleTheme={handleSelectStyleTheme}
         onOpenPublicBooking={() => setPublicBookingMode(true)}
         onSuccess={handleLoginSuccess}
       />
@@ -1564,7 +1644,7 @@ export default function App() {
               <select
                 aria-label="Культурный стиль оформления"
                 value={styleTheme}
-                onChange={(e) => setStyleTheme(e.target.value as StudioStyleTheme)}
+                onChange={(e) => handleSelectStyleTheme(e.target.value as StudioStyleTheme)}
                 className="bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
               >
                 {STYLE_THEME_OPTIONS.map((opt) => (
@@ -2693,8 +2773,8 @@ export default function App() {
             blockAppearance.isCustomOpacity || blockAppearance.isCustomGlare
           }
           onToggleTheme={setTheme}
-          onSelectStyleTheme={setStyleTheme}
-          onChangeBgImage={setBgImage}
+          onSelectStyleTheme={handleSelectStyleTheme}
+          onChangeBgImage={handleChangeBgImage}
           onChangeBgOpacity={setBgOpacity}
           onChangeBlockOpacity={(nextOpacity) =>
             setBlockAppearance((prev) => ({
