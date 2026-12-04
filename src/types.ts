@@ -28,6 +28,7 @@ export interface UserAccount {
   role: UserRole;
   studioId: string | null;
   phone: string;
+  phones?: string[];
   email: string;
   emailVerified?: boolean;
   employmentStatus?: EmploymentStatus;
@@ -167,18 +168,31 @@ export interface BrandAboutInfo {
   updatedAt?: string;
 }
 
+export type WeekendWorkMode = 'both' | 'sat_only' | 'sun_only';
+
+export interface StudioHolidayEntry {
+  date: string; // YYYY-MM-DD
+  title?: string;
+  closed?: boolean; // true or undefined = studio closed; false = custom holiday hours
+  start?: string; // HH:MM when closed === false
+  end?: string; // HH:MM when closed === false
+}
+
 export interface Studio {
   id: string;
   name: string;
   city: string;
   address: string;
   phone: string;
+  phones?: string[];
   email?: string;
   routeHint?: string;
   socials?: StudioSocialLinks;
   openHours: string;
   weekdayOpenHours?: string;
   weekendOpenHours?: string;
+  weekendMode?: WeekendWorkMode;
+  holidays?: StudioHolidayEntry[];
   framesCount: number;
   active: boolean;
   monthlyTargetRevenue: number;
@@ -200,11 +214,20 @@ export interface RatingReview {
   updatedAt?: string;
 }
 
+export type TrainerSchedulePattern =
+  | 'weekly_template'
+  | '2_2'
+  | '5_2'
+  | '3_1'
+  | 'custom_days';
+
 export interface TrainerSchedule {
   id: string;
   trainerId: string;
   studioId: string;
   dayOfWeek: number; // 0 (Mon) - 6 (Sun)
+  specificDate?: string; // YYYY-MM-DD for date-specific / monthly schedule
+  isDayOff?: boolean; // true when explicitly marked as non-working day on specificDate
   startTime: string;
   endTime: string;
   active: boolean;
@@ -578,6 +601,7 @@ export interface ClientProfile {
   gender: 'male' | 'female';
   clientStatus?: ClientActivityStatus;
   phone: string;
+  phones?: string[];
   email: string;
   telegram: string;
   telegramChatId?: string;
@@ -1031,25 +1055,29 @@ export interface PublicBookingInfo {
     | 'city'
     | 'address'
     | 'phone'
+    | 'phones'
     | 'email'
     | 'routeHint'
     | 'socials'
     | 'openHours'
     | 'weekdayOpenHours'
     | 'weekendOpenHours'
+    | 'weekendMode'
+    | 'holidays'
     | 'framesCount'
     | 'description'
     | 'photos'
   >[];
   services: ServiceItem[];
   trainers: Pick<UserAccount, 'id' | 'name' | 'studioId' | 'avatarInitials' | 'trainerProfile'>[];
-  promos: Pick<PromoCode, 'code' | 'title' | 'discountPercent' | 'studioId'>[];
+  promos: Pick<PromoCode, 'code' | 'title' | 'discountPercent' | 'studioId' | 'validUntil'>[];
   reviews: RatingReview[];
   brandAbout?: BrandAboutInfo;
   prefillClient?: {
     id: string;
     name: string;
     phone: string;
+    phones?: string[];
     email: string;
     telegram: string;
     studioId: string;

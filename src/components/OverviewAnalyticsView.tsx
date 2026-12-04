@@ -41,6 +41,12 @@ import {
 import { RatingBadge } from './RatingStars';
 import { StudioSocialButtons } from './StudioSocialButtons';
 import { BrandAboutEditorModal } from './BrandAboutEditorModal';
+import { MultiPhoneInput } from './MultiPhoneInput';
+import {
+  buildPhonePayload,
+  formatPhonesInline,
+  normalizePhoneList,
+} from '../utils/phoneFormat';
 
 interface OverviewProps {
   currentUser: UserAccount;
@@ -103,7 +109,7 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
   const [studioName, setStudioName] = useState('');
   const [studioCity, setStudioCity] = useState('Москва');
   const [studioAddress, setStudioAddress] = useState('');
-  const [studioPhone, setStudioPhone] = useState('+7 (495) 120-88-00');
+  const [studioPhones, setStudioPhones] = useState<string[]>(['+7 495 120-88-00']);
   const [studioEmail, setStudioEmail] = useState('');
   const [studioRouteHint, setStudioRouteHint] = useState('');
   const [studioWebsite, setStudioWebsite] = useState('');
@@ -217,7 +223,7 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
     setStudioName('');
     setStudioCity('Москва');
     setStudioAddress('');
-    setStudioPhone('+7 (495) 120-88-00');
+    setStudioPhones(['+7 495 120-88-00']);
     setStudioEmail('');
     setStudioRouteHint('');
     setStudioWebsite('');
@@ -246,7 +252,8 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
     setStudioName(st.name);
     setStudioCity(st.city || 'Москва');
     setStudioAddress(st.address || '');
-    setStudioPhone(st.phone || '');
+    const list = normalizePhoneList(st.phone, st.phones);
+    setStudioPhones(list.length > 0 ? list : ['']);
     setStudioEmail(st.email || '');
     setStudioRouteHint(st.routeHint || '');
     setStudioWebsite(st.socials?.website || '');
@@ -343,7 +350,7 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
       name: studioName.trim(),
       city: studioCity.trim() || 'Москва',
       address: studioAddress.trim(),
-      phone: studioPhone.trim() || '+7 (495) 000-00-00',
+      ...buildPhonePayload(studioPhones, '+7 495 000-00-00'),
       email: studioEmail.trim(),
       routeHint: studioRouteHint.trim(),
       socials,
@@ -557,7 +564,7 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
 
         <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>Лояльность клиентов (NPS)</span>
+            <span>Лояльность клиентов</span>
             <Users className="w-4 h-4 text-cyan-600" />
           </div>
           <div className="mt-2 font-mono text-2xl font-bold tabular-nums">{avgNps}%</div>
@@ -717,7 +724,7 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
                               )}
                             </div>
                             <div className="text-xs text-slate-500 mt-0.5">
-                              {st.city} · {st.address} · {st.phone} · Рам: {st.framesCount}
+                              {st.city} · {st.address} · {formatPhonesInline(st)} · Рам: {st.framesCount}
                             </div>
                           </div>
                           <span className="font-mono text-sm font-semibold tabular-nums text-cyan-700 dark:text-cyan-400 shrink-0">
@@ -1155,16 +1162,13 @@ export const OverviewAnalyticsView: React.FC<OverviewProps> = ({
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  Телефон
-                </label>
-                <input
-                  type="text"
-                  placeholder="+7 (495) 120-88-00"
-                  value={studioPhone}
-                  onChange={(e) => setStudioPhone(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              <div className="sm:col-span-2">
+                <MultiPhoneInput
+                  phones={studioPhones}
+                  onChange={setStudioPhones}
+                  label="Телефоны студии"
+                  labelClassName="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                  inputClassName="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
               <div>

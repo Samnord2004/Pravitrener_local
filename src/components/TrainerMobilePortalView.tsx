@@ -35,6 +35,8 @@ import {
   GitCompare,
   FileText,
   ArrowRightLeft,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   AnthropometryRecord,
@@ -45,7 +47,6 @@ import type {
   ClientSubscription,
   EquipmentDevice,
   Exercise,
-  LegalAcceptanceRecord,
   MessengerMessage,
   PaymentStatus,
   RatingReview,
@@ -62,6 +63,8 @@ import { apiRequest } from '../utils/api';
 import { exportSessionReportPdf } from '../utils/pdfReport';
 import { getRatingStats } from '../utils/reviews';
 import { RatingBadge } from './RatingStars';
+import { MultiPhoneInput } from './MultiPhoneInput';
+import { buildPhonePayload, formatPhonesInline } from '../utils/phoneFormat';
 import {
   calculateMiScale2Metrics,
   DEFAULT_MI_SCALE_CALIBRATION,
@@ -80,7 +83,6 @@ import { PostureComparisonSection } from './PostureComparisonSection';
 import { TrainerAvatar, TrainerProfileEditorForm } from './TrainerProfileCard';
 import { ClientAvatar } from './ClientAvatar';
 import { DifficultyStars } from './DifficultyStars';
-import { LegalAgreementsModal, LegalAgreementsPanel } from './LegalAgreementsModal';
 import { SessionComparisonModal } from './SessionComparisonModal';
 import { SessionReportModal } from './SessionReportModal';
 import { ClientTransferModal, type ClientTransferResult } from './ClientTransferModal';
@@ -90,6 +92,13 @@ import {
   computeProgramDifficulty,
   inferExerciseDifficulty,
 } from '../utils/serviceCategories';
+import { buildPublicBookingUrl } from '../utils/publicUrl';
+import {
+  getRussianHolidayTitle,
+  getStudioDaySchedule,
+  isWeekendDate,
+} from '../utils/studioHours';
+import { resolveTrainerShiftsForDate } from '../utils/trainerSchedule';
 
 interface TrainerPortalProps {
   currentUser: UserAccount;
@@ -106,12 +115,12 @@ interface TrainerPortalProps {
   messengerMessages?: MessengerMessage[];
   reviews?: RatingReview[];
   brandName?: string;
+  publicDomainUrl?: string;
   controlledTab?: TrainerTab;
   onControlledTabChange?: (tab: TrainerTab) => void;
   onMessengerMessageAdded?: (msg: MessengerMessage) => void;
   onMessengerMarkedRead?: (clientId?: string) => void;
   onClientAdded?: (c: ClientProfile) => void;
-  onLegalAccepted?: (res: { user: UserAccount; record: LegalAcceptanceRecord }) => void;
   scaleDevice?: EquipmentDevice;
   onDeviceUpdated?: (dev: EquipmentDevice) => void;
   onClientUpdated?: (c: ClientProfile) => void;
@@ -188,12 +197,12 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   messengerMessages = [],
   reviews = [],
   brandName,
+  publicDomainUrl,
   controlledTab,
   onControlledTabChange,
   onMessengerMessageAdded,
   onMessengerMarkedRead,
   onClientAdded,
-  onLegalAccepted,
   scaleDevice,
   onDeviceUpdated,
   onClientUpdated,
@@ -223,7 +232,6 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     setInternalTab(next);
     onControlledTabChange?.(next);
   };
-  const [showLegalModal, setShowLegalModal] = useState(false);
   const trainersList = useMemo(
     () => users.filter((u) => u.role === 'trainer'),
     [users]
@@ -240,6 +248,10 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
 
   // Schedule & Bookings state
   const [bookingFilter, setBookingFilter] = useState<'today' | 'upcoming' | 'all'>('upcoming');
+  const [trainerSchedView, setTrainerSchedView] = useState<'monthly' | 'weekly'>('monthly');
+  const [trainerSchedMonth, setTrainerSchedMonth] = useState<Date>(
+    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+  );
   const todayStr = new Date().toISOString().slice(0, 10);
 
   // Clients (No-copy / no-export protected) state
@@ -254,7 +266,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
   const [newClName, setNewClName] = useState('');
   const [newClGender, setNewClGender] = useState<'male' | 'female'>('male');
   const [newClBirthDate, setNewClBirthDate] = useState('1990-05-15');
-  const [newClPhone, setNewClPhone] = useState('');
+  const [newClPhones, setNewClPhones] = useState<string[]>(['']);
   const [newClEmail, setNewClEmail] = useState('');
   const [newClTg, setNewClTg] = useState('');
   const [newClStudioId, setNewClStudioId] = useState(
@@ -375,10 +387,14 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     }
   };
 
-  // Scoped datasets for activeTrainerId
-  const trainerSchedules = useMemo(
-    () => schedules.filter((s) => s.trainerId === activeTrainerId && s.active),
+  // Scoped datasets for activeTrainerId (weekly templates + all trainer schedules)
+  const trainerAllSchedules = useMemo(
+    () => schedules.filter((s) => s.trainerId === activeTrainerId),
     [schedules, activeTrainerId]
+  );
+  const trainerSchedules = useMemo(
+    () => trainerAllSchedules.filter((s) => !s.specificDate && s.active),
+    [trainerAllSchedules]
   );
 
   const trainerBookings = useMemo(
@@ -618,7 +634,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
           name: newClName.trim(),
           gender: newClGender,
           birthDate: newClBirthDate,
-          phone: newClPhone.trim(),
+          ...buildPhonePayload(newClPhones),
           email: newClEmail.trim(),
           telegram: newClTg.trim(),
           studioId: newClStudioId || activeTrainer.studioId || studios[0]?.id,
@@ -632,7 +648,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
       setNewClName('');
       setNewClGender('male');
       setNewClBirthDate('1990-05-15');
-      setNewClPhone('');
+      setNewClPhones(['']);
       setNewClEmail('');
       setNewClTg('');
       setNewClGoal('');
@@ -1166,7 +1182,10 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
     studioId?: string;
   }) => {
     const stId = post.studioId || trainerStudio?.id || '';
-    const bookingUrl = `${window.location.origin}/?book=1${stId ? `&studio=${stId}` : ''}`;
+    const bookingUrl = buildPublicBookingUrl({
+      domainUrl: publicDomainUrl,
+      studioId: stId || undefined,
+    });
     const lines = [post.title.trim(), '', post.content.trim()];
     if (post.includeBookingLink) {
       lines.push('', `Запись на тренировку в студию: ${bookingUrl}`);
@@ -1253,14 +1272,6 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
               ))}
             </select>
           )}
-          <button
-            type="button"
-            onClick={() => setShowLegalModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border st-border text-xs font-medium cursor-pointer"
-          >
-            <Scale className="w-3.5 h-3.5 st-accent-text" />
-            <span>Соглашения</span>
-          </button>
           <PWAInstallButton compact />
         </div>
       </div>
@@ -1302,65 +1313,230 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
       {/* TAB 1: WORK SCHEDULE & ACTIVE BOOKINGS */}
       {tab === 'schedule' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Weekly Work Schedule */}
+          {/* Monthly & Weekly Work Schedule */}
           <div className="lg:col-span-5 rounded-xl st-surface border st-border p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="font-display text-base font-bold">График работы тренера</h3>
                 <div className="text-xs st-muted">
                   Часы приёма студии: {trainerStudio?.openHours || '09:00 – 21:00'}
                 </div>
               </div>
-              <span className="text-xs font-mono st-accent-text font-semibold">
-                {trainerSchedules.length} см./нед
-              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border st-border st-surface-muted text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTrainerSchedView('monthly')}
+                  className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                    trainerSchedView === 'monthly' ? 'st-surface shadow-xs' : 'st-muted'
+                  }`}
+                >
+                  На месяц
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrainerSchedView('weekly')}
+                  className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                    trainerSchedView === 'weekly' ? 'st-surface shadow-xs' : 'st-muted'
+                  }`}
+                >
+                  По дням ({trainerSchedules.length})
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-2">
-              {DAYS_FULL.map((dayName, idx) => {
-                const shift = trainerSchedules.find((s) => s.dayOfWeek === idx);
-                const isToday = idx === todayMonDay;
-                const shiftStudio = shift
-                  ? studios.find((st) => st.id === shift.studioId)
-                  : undefined;
-                return (
-                  <div
-                    key={dayName}
-                    className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border text-xs ${
-                      isToday
-                        ? 'st-accent-soft border-current font-semibold'
-                        : shift
-                        ? 'st-surface-muted st-border'
-                        : 'st-border opacity-60'
-                    }`}
+            {trainerSchedView === 'monthly' ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTrainerSchedMonth(
+                        (prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1)
+                      )
+                    }
+                    className="p-1.5 rounded-lg border st-border st-surface cursor-pointer"
+                    aria-label="Предыдущий месяц"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-mono font-bold w-6">{DAYS_SHORT[idx]}</span>
-                      <span>{dayName}</span>
-                      {isToday && (
-                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded st-accent-bg">
-                          Сегодня
-                        </span>
-                      )}
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <div className="text-xs font-semibold capitalize">
+                    {trainerSchedMonth.toLocaleDateString('ru-RU', {
+                      month: 'long',
+                      year: 'numeric',
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTrainerSchedMonth(
+                        (prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1)
+                      )
+                    }
+                    className="p-1.5 rounded-lg border st-border st-surface cursor-pointer"
+                    aria-label="Следующий месяц"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold st-muted">
+                  {DAYS_SHORT.map((d, i) => (
+                    <div
+                      key={d}
+                      className={i >= 5 ? 'text-violet-700 dark:text-violet-300' : ''}
+                    >
+                      {d}
                     </div>
-                    {shift ? (
-                      <div className="text-right font-mono">
-                        <div className="font-semibold">
-                          {shift.startTime} – {shift.endTime}
-                        </div>
-                        {shiftStudio && (
-                          <div className="text-[10px] st-muted font-sans">
-                            {shiftStudio.name}
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-7 gap-1">
+                  {(() => {
+                    const y = trainerSchedMonth.getFullYear();
+                    const m = trainerSchedMonth.getMonth();
+                    const first = new Date(y, m, 1);
+                    const startOffset = first.getDay() === 0 ? 6 : first.getDay() - 1;
+                    const daysInMonth = new Date(y, m + 1, 0).getDate();
+                    const cells: Array<Date | null> = [
+                      ...Array.from({ length: startOffset }, () => null),
+                      ...Array.from({ length: daysInMonth }, (_, i) => new Date(y, m, i + 1)),
+                    ];
+                    while (cells.length % 7 !== 0) cells.push(null);
+
+                    return cells.map((cellDate, cellIdx) => {
+                      if (!cellDate) {
+                        return <div key={`empty-${cellIdx}`} className="h-12 rounded-lg" />;
+                      }
+                      const iso = `${cellDate.getFullYear()}-${String(
+                        cellDate.getMonth() + 1
+                      ).padStart(2, '0')}-${String(cellDate.getDate()).padStart(2, '0')}`;
+                      const isToday = iso === todayStr;
+                      const resolved = resolveTrainerShiftsForDate(trainerAllSchedules, iso, {
+                        trainerId: activeTrainerId,
+                        includeInactive: false,
+                        includeDaysOff: true,
+                      });
+                      const activeShift = resolved.find((r) => !r.isDayOff);
+                      const isDayOffOverride = !activeShift && resolved.some((r) => r.isDayOff);
+                      const stInfo = trainerStudio
+                        ? getStudioDaySchedule(trainerStudio, iso)
+                        : null;
+                      const rusHoliday = getRussianHolidayTitle(iso);
+                      const isHoliday =
+                        stInfo?.dayType === 'holiday_closed' ||
+                        stInfo?.dayType === 'holiday_custom' ||
+                        Boolean(rusHoliday);
+                      const isWeekend = isWeekendDate(iso);
+
+                      return (
+                        <div
+                          key={iso}
+                          title={
+                            activeShift
+                              ? `${iso}: ${activeShift.shift.startTime}–${activeShift.shift.endTime}${
+                                  rusHoliday ? ` (${rusHoliday})` : ''
+                                }`
+                              : isDayOffOverride
+                              ? `${iso}: Выходной тренера`
+                              : stInfo && !stInfo.isOpen
+                              ? `${iso}: ${stInfo.label}`
+                              : rusHoliday
+                              ? `${iso}: ${rusHoliday}`
+                              : `${iso}: Выходной`
+                          }
+                          className={`h-12 p-1 rounded-lg border text-[10px] flex flex-col justify-between ${
+                            isToday
+                              ? 'border-cyan-500 ring-1 ring-cyan-500/40'
+                              : isHoliday
+                              ? 'border-amber-300/80 dark:border-amber-700/70 bg-amber-50/50 dark:bg-amber-950/20'
+                              : isWeekend
+                              ? 'border-violet-200 dark:border-violet-800/60 bg-violet-50/40 dark:bg-violet-950/15'
+                              : 'st-border'
+                          } ${
+                            activeShift
+                              ? 'st-accent-soft font-semibold'
+                              : 'st-surface-muted opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between leading-none">
+                            <span className="font-mono">{cellDate.getDate()}</span>
+                            {isHoliday && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                            )}
                           </div>
+                          <div className="font-mono text-[9px] truncate leading-none">
+                            {activeShift
+                              ? `${activeShift.shift.startTime.slice(0, 5)}`
+                              : 'Вых.'}
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-[10px] st-muted pt-1">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-cyan-500" />
+                    <span>Рабочая смена</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-violet-500" />
+                    <span>Выходной</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    <span>Праздник</span>
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {DAYS_FULL.map((dayName, idx) => {
+                  const shift = trainerSchedules.find((s) => s.dayOfWeek === idx);
+                  const isToday = idx === todayMonDay;
+                  const shiftStudio = shift
+                    ? studios.find((st) => st.id === shift.studioId)
+                    : undefined;
+                  return (
+                    <div
+                      key={dayName}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border text-xs ${
+                        isToday
+                          ? 'st-accent-soft border-current font-semibold'
+                          : shift
+                          ? 'st-surface-muted st-border'
+                          : 'st-border opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-mono font-bold w-6">{DAYS_SHORT[idx]}</span>
+                        <span>{dayName}</span>
+                        {isToday && (
+                          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded st-accent-bg">
+                            Сегодня
+                          </span>
                         )}
                       </div>
-                    ) : (
-                      <span className="st-muted font-mono">Выходной</span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      {shift ? (
+                        <div className="text-right font-mono">
+                          <div className="font-semibold">
+                            {shift.startTime} – {shift.endTime}
+                          </div>
+                          {shiftStudio && (
+                            <div className="text-[10px] st-muted font-sans">
+                              {shiftStudio.name}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="st-muted font-mono">Выходной</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {activeTrainerStats.items.length > 0 && (
               <div className="pt-3 border-t st-border space-y-2">
@@ -1634,7 +1810,7 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                       >
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md st-surface-muted border st-border text-[11px]">
                           <Phone className="w-3 h-3 st-accent-text shrink-0" />
-                          <span className="font-mono">{selectedClient.phone || 'Телефон не указан'}</span>
+                          <span className="font-mono">{formatPhonesInline(selectedClient, 'Телефон не указан')}</span>
                         </span>
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md st-surface-muted border st-border text-[11px]">
                           <MessageCircle className="w-3 h-3 st-accent-text shrink-0" />
@@ -3367,13 +3543,6 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
             statusMessage={trainerProfileMsg}
             onSave={handleSaveTrainerPublicProfile}
           />
-
-          <LegalAgreementsPanel
-            currentUser={currentUser}
-            brandName={brandName}
-            compact
-            onAccepted={onLegalAccepted}
-          />
         </div>
       )}
 
@@ -3705,27 +3874,22 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium st-muted mb-1">Телефон</label>
-                  <input
-                    type="text"
-                    value={newClPhone}
-                    onChange={(e) => setNewClPhone(e.target.value)}
-                    placeholder="+7 (999) 000-00-00"
-                    className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium st-muted mb-1">Telegram</label>
-                  <input
-                    type="text"
-                    value={newClTg}
-                    onChange={(e) => setNewClTg(e.target.value)}
-                    placeholder="@username"
-                    className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
-                  />
-                </div>
+              <MultiPhoneInput
+                phones={newClPhones}
+                onChange={setNewClPhones}
+                label="Телефоны клиента"
+                labelClassName="block text-[11px] font-medium st-muted mb-1"
+                inputClassName="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+              />
+              <div>
+                <label className="block text-[11px] font-medium st-muted mb-1">Telegram</label>
+                <input
+                  type="text"
+                  value={newClTg}
+                  onChange={(e) => setNewClTg(e.target.value)}
+                  placeholder="@username"
+                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface-muted"
+                />
               </div>
 
               <div>
@@ -3823,17 +3987,6 @@ export const TrainerMobilePortalView: React.FC<TrainerPortalProps> = ({
             </div>
           </form>
         </div>
-      )}
-
-      {showLegalModal && (
-        <LegalAgreementsModal
-          role={currentUser.role}
-          currentUser={currentUser}
-          mandatoryMode={false}
-          brandName={brandName}
-          onAccepted={onLegalAccepted}
-          onClose={() => setShowLegalModal(false)}
-        />
       )}
 
       {compareTarget && (

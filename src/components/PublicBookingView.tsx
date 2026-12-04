@@ -22,8 +22,9 @@ import type {
 import { DEFAULT_BRAND_ABOUT } from '../utils/brandAbout';
 import {
   generateReceptionSlots,
+  getStudioDaySchedule,
   getStudioHoursForDate,
-  isWeekendDate,
+  parseStudioScheduleHours,
 } from '../utils/studioHours';
 import {
   SERVICE_CATEGORY_OPTIONS,
@@ -40,6 +41,7 @@ import {
   TrainerSocialButtons,
   type TrainerPublicUser,
 } from './TrainerProfileCard';
+import { formatRussianPhone, getEntityPhones } from '../utils/phoneFormat';
 
 interface PublicBookingViewProps {
   onExitToLogin?: () => void;
@@ -129,6 +131,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
     () => generateReceptionSlots(selectedStudio, 60, date),
     [selectedStudio, date]
   );
+  const selectedDaySchedule = useMemo(
+    () => getStudioDaySchedule(selectedStudio, date),
+    [selectedStudio, date]
+  );
   const selectedDayHours = useMemo(
     () => getStudioHoursForDate(selectedStudio, date),
     [selectedStudio, date]
@@ -169,8 +175,12 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
   const matchedPromo = useMemo(() => {
     const code = promoCode.trim().toUpperCase();
     if (!code || !info) return undefined;
+    const todayIso = new Date().toISOString().slice(0, 10);
     return info.promos.find(
-      (p) => p.code.toUpperCase() === code && (p.studioId === 'all' || p.studioId === studioId)
+      (p) =>
+        p.code.toUpperCase() === code &&
+        (p.studioId === 'all' || p.studioId === studioId) &&
+        (!p.validUntil || p.validUntil >= todayIso)
     );
   }, [promoCode, info, studioId]);
 
@@ -333,15 +343,17 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
                   {selectedStudio.routeHint && (
                     <div className="text-[11px] pl-5">{selectedStudio.routeHint}</div>
                   )}
-                  <div className="flex items-center gap-2 font-mono">
-                    <Phone className="w-3.5 h-3.5 st-accent-text shrink-0" />
-                    <a
-                      href={`tel:${selectedStudio.phone.replace(/[^\d+]/g, '')}`}
-                      className="st-accent-text hover:underline"
-                    >
-                      {selectedStudio.phone}
-                    </a>
-                  </div>
+                  {getEntityPhones(selectedStudio).map((ph) => (
+                    <div key={ph} className="flex items-center gap-2 font-mono">
+                      <Phone className="w-3.5 h-3.5 st-accent-text shrink-0" />
+                      <a
+                        href={`tel:${ph.replace(/[^\d+]/g, '')}`}
+                        className="st-accent-text hover:underline"
+                      >
+                        {ph}
+                      </a>
+                    </div>
+                  ))}
                   {selectedStudio.email && (
                     <div className="flex items-center gap-2">
                       <Mail className="w-3.5 h-3.5 st-accent-text shrink-0" />
@@ -354,6 +366,15 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
                     <Clock className="w-3.5 h-3.5 st-accent-text shrink-0" />
                     <span>{selectedStudio.openHours}</span>
                   </div>
+                  {parseStudioScheduleHours(selectedStudio).holidays.length > 0 && (
+                    <div className="text-[11px] st-muted pl-5">
+                      Праздничные дни:{' '}
+                      {parseStudioScheduleHours(selectedStudio)
+                        .holidays.slice(0, 3)
+                        .map((h) => `${h.date}${h.title ? ` (${h.title})` : ''}`)
+                        .join(', ')}
+                    </div>
+                  )}
                 </div>
 
                 <StudioSocialButtons socials={selectedStudio.socials} compact />
@@ -703,25 +724,33 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
                 <label className="block text-xs font-medium st-muted mb-1.5 flex items-center gap-1.5">
                   <CalendarClock className="w-3.5 h-3.5 st-accent-text" />
                   <span>
-                    Время записи ({isWeekendDate(date) ? 'выходные' : 'будни'}: {selectedDayHours.start} – {selectedDayHours.end})
+                    {selectedDaySchedule.isOpen
+                      ? `Время записи (${selectedDaySchedule.label}: ${selectedDayHours.start} – ${selectedDayHours.end})`
+                      : 'Время записи'}
                   </span>
                 </label>
-                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
-                  {availableSlots.map((slot) => (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() => setTime(slot)}
-                      className={`py-2 rounded-lg text-xs font-mono font-medium border cursor-pointer transition-colors ${
-                        time === slot
-                          ? 'st-accent-bg border-transparent'
-                          : 'st-surface st-border hover:opacity-80'
-                      }`}
-                    >
-                      {slot}
-                    </button>
-                  ))}
-                </div>
+                {selectedDaySchedule.isOpen ? (
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                    {availableSlots.map((slot) => (
+                      <button
+                        key={slot}
+                        type="button"
+                        onClick={() => setTime(slot)}
+                        className={`py-2 rounded-lg text-xs font-mono font-medium border cursor-pointer transition-colors ${
+                          time === slot
+                            ? 'st-accent-bg border-transparent'
+                            : 'st-surface st-border hover:opacity-80'
+                        }`}
+                      >
+                        {slot}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300">
+                    В выбранную дату студия не принимает ({selectedDaySchedule.label}). Пожалуйста, выберите другой день.
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t st-border space-y-3">
@@ -740,11 +769,18 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
                   />
                   <input
                     type="tel"
+                    inputMode="tel"
                     required
-                    placeholder="+7 (999) 000-00-00"
+                    placeholder="+7 ___ ___-__-__"
                     value={clientPhone}
-                    onChange={(e) => setClientPhone(e.target.value)}
-                    className="px-3 py-2.5 text-sm font-mono rounded-lg border st-border st-surface"
+                    onFocus={() => {
+                      if (!clientPhone) setClientPhone('+7 ');
+                    }}
+                    onBlur={() => {
+                      if (clientPhone.trim() === '+7') setClientPhone('');
+                    }}
+                    onChange={(e) => setClientPhone(formatRussianPhone(e.target.value))}
+                    className="px-3 py-2.5 text-sm font-mono tabular-nums rounded-lg border st-border st-surface"
                   />
                   <input
                     type="text"
@@ -771,7 +807,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ onExitToLo
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !selectedDaySchedule.isOpen}
                 className="w-full py-3 rounded-xl st-accent-bg text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
                 {submitting

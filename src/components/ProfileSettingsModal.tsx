@@ -30,7 +30,6 @@ import type {
   BrandAboutInfo,
   ClientProfile,
   EmploymentStatus,
-  LegalAcceptanceRecord,
   Studio,
   StudioStyleTheme,
   SystemSecuritySettings,
@@ -44,8 +43,13 @@ import { BACKGROUND_PRESETS, STYLE_THEME_OPTIONS } from '../utils/themes';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TrainerProfileEditorForm } from './TrainerProfileCard';
 import { BrandAboutEditorModal } from './BrandAboutEditorModal';
+import { MultiPhoneInput } from './MultiPhoneInput';
+import {
+  buildPhonePayload,
+  formatPhonesInline,
+  normalizePhoneList,
+} from '../utils/phoneFormat';
 import { AndroidAppsModal } from './AndroidAppsModal';
-import { LegalAgreementsPanel } from './LegalAgreementsModal';
 import {
   getNotificationPermissionState,
   isStaffRole,
@@ -80,7 +84,8 @@ interface ProfileSettingsModalProps {
   onUserCreated: (u: UserAccount) => void;
   onUserUpdated: (u: UserAccount) => void;
   onPushPermissionChange?: (perm: StaffPushPermissionState) => void;
-  onLegalAccepted?: (res: { user: UserAccount; record: LegalAcceptanceRecord }) => void;
+  publicDomainUrl?: string;
+  onPublicDomainUpdated?: (url: string) => void;
   onClose: () => void;
 }
 
@@ -168,7 +173,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   onUserCreated,
   onUserUpdated,
   onPushPermissionChange,
-  onLegalAccepted,
+  publicDomainUrl,
+  onPublicDomainUpdated,
   onClose,
 }) => {
   const isOwnerOrAdmin = currentUser.role === 'owner' || currentUser.role === 'admin';
@@ -188,8 +194,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [bgMsg, setBgMsg] = useState('');
 
   // Own Personal Profile Data
+  const [myLogin, setMyLogin] = useState(currentUser.login || '');
   const [myName, setMyName] = useState(currentUser.name || '');
-  const [myPhone, setMyPhone] = useState(currentUser.phone || '');
+  const [myPhones, setMyPhones] = useState<string[]>(() => {
+    const list = normalizePhoneList(currentUser.phone, currentUser.phones);
+    return list.length > 0 ? list : [''];
+  });
   const [myTelegram, setMyTelegram] = useState(currentUser.telegramHandle || '');
   const [myStudioId, setMyStudioId] = useState(currentUser.studioId || studios[0]?.id || '');
   const [myGender, setMyGender] = useState<'male' | 'female'>(clientProfile?.gender || 'male');
@@ -218,8 +228,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [resetPwdInput, setResetPwdInput] = useState('');
   const [resetSendEmail, setResetSendEmail] = useState(true);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editUserLogin, setEditUserLogin] = useState('');
   const [editUserName, setEditUserName] = useState('');
-  const [editUserPhone, setEditUserPhone] = useState('');
+  const [editUserPhones, setEditUserPhones] = useState<string[]>(['']);
   const [editUserEmail, setEditUserEmail] = useState('');
   const [editUserTg, setEditUserTg] = useState('');
   const [editUserStudioId, setEditUserStudioId] = useState('');
@@ -232,6 +243,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [uLogin, setULogin] = useState('');
   const [uPassword, setUPassword] = useState('');
   const [uName, setUName] = useState('');
+  const [uPhones, setUPhones] = useState<string[]>(['']);
   const [uEmail, setUEmail] = useState('');
   const [uRole, setURole] = useState<UserRole>('trainer');
   const [uStudioId, setUStudioId] = useState(
@@ -294,8 +306,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         {
           method: 'PATCH',
           body: JSON.stringify({
+            login: myLogin.trim(),
             name: myName.trim(),
-            phone: myPhone.trim(),
+            ...buildPhonePayload(myPhones),
             email: myEmail.trim(),
             telegramHandle: myTelegram.trim(),
             ...(myStudioId ? { studioId: myStudioId } : {}),
@@ -310,6 +323,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           }),
         }
       );
+      setMyLogin(res.user.login);
+      const savedPhones = normalizePhoneList(res.user.phone, res.user.phones);
+      setMyPhones(savedPhones.length > 0 ? savedPhones : ['']);
       onCurrentUserUpdated(res.user);
       onUserUpdated(res.user);
       if (res.client) onClientUpdated?.(res.client);
@@ -406,19 +422,21 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       const created = await apiRequest<UserAccount>('/api/users', {
         method: 'POST',
         body: JSON.stringify({
-          login: uLogin,
+          login: uLogin.trim(),
           password: uPassword,
-          name: uName,
-          email: uEmail,
+          name: uName.trim(),
+          ...buildPhonePayload(uPhones),
+          email: uEmail.trim(),
           role: uRole,
-          studioId: uStudioId,
+          studioId: uStudioId || null,
         }),
       });
       onUserCreated(created);
-      setUserMsg(`Учётная запись «${created.login}» создана.`);
+      setUserMsg(`Учётная запись «${created.login}» (${ROLE_SHORT[created.role]}) создана.`);
       setULogin('');
       setUPassword('');
       setUName('');
+      setUPhones(['']);
       setUEmail('');
     } catch (err) {
       setUserMsg(err instanceof Error ? err.message : 'Ошибка создания аккаунта');
@@ -438,8 +456,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       onUserUpdated(updated);
       setStaffActionMsg(
         nextStatus === 'fired'
-          ? `Сотрудник ${updated.name} уволен — доступ к приложению немедленно закрыт, но учётная запись сохранена в базе на случай возврата.`
-          : `Доступ сотрудника ${updated.name} восстановлен (статус: Работает${updated.ownerApproved === false ? ', ожидает подтверждения владельца' : ''}).`
+          ? `Пользователь ${updated.name} заблокирован (уволен) — доступ закрыт, учётная запись сохранена в базе.`
+          : `Доступ пользователя ${updated.name} восстановлен (статус: Работает${updated.ownerApproved === false ? ', ожидает подтверждения владельца' : ''}).`
       );
     } catch (err) {
       setStaffActionMsg(err instanceof Error ? err.message : 'Ошибка смены статуса');
@@ -471,11 +489,13 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       return;
     }
     setEditingUserId(u.id);
+    setEditUserLogin(u.login || '');
     setEditUserName(u.name || '');
-    setEditUserPhone(u.phone || '');
+    const uList = normalizePhoneList(u.phone, u.phones);
+    setEditUserPhones(uList.length > 0 ? uList : ['']);
     setEditUserEmail(u.email || '');
     setEditUserTg(u.telegramHandle || '');
-    setEditUserStudioId(u.studioId || studios[0]?.id || '');
+    setEditUserStudioId(u.studioId || '');
     setEditUserRole(u.role);
   };
 
@@ -485,20 +505,22 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       const updated = await apiRequest<UserAccount>(`/api/users/${u.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          login: editUserLogin.trim(),
           name: editUserName.trim(),
-          phone: editUserPhone.trim(),
+          ...buildPhonePayload(editUserPhones),
           email: editUserEmail.trim(),
           telegramHandle: editUserTg.trim(),
           studioId: editUserStudioId || null,
-          ...(isOwner ? { role: editUserRole } : {}),
+          ...(isOwner && u.id !== currentUser.id ? { role: editUserRole } : {}),
         }),
       });
       onUserUpdated(updated);
       if (updated.id === currentUser.id) {
         onCurrentUserUpdated(updated);
+        setMyLogin(updated.login);
       }
       setEditingUserId(null);
-      setStaffActionMsg(`Личные данные пользователя ${updated.name} обновлены.`);
+      setStaffActionMsg(`Данные пользователя ${updated.name} (${updated.login}) обновлены.`);
     } catch (err) {
       setStaffActionMsg(err instanceof Error ? err.message : 'Ошибка обновления данных пользователя');
     }
@@ -568,6 +590,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         body: JSON.stringify(sysSettings),
       });
       setSysSettings(updated);
+      onPublicDomainUpdated?.(updated.domainUrl || '');
       setSysMsg('Настройки безопасности, домена и обновлений сохранены.');
     } catch (err) {
       setSysMsg(err instanceof Error ? err.message : 'Ошибка сохранения настроек');
@@ -833,13 +856,24 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block st-muted mb-1">Телефон</label>
+                  <label className="block st-muted mb-1">Индивидуальный логин (для входа)</label>
                   <input
                     type="text"
-                    value={myPhone}
-                    onChange={(e) => setMyPhone(e.target.value)}
-                    placeholder="+7 (999) 000-00-00"
-                    className="w-full px-3 py-2 rounded-lg border st-border st-surface"
+                    required
+                    minLength={2}
+                    value={myLogin}
+                    onChange={(e) => setMyLogin(e.target.value)}
+                    placeholder="Например: ivanov_studio"
+                    className="w-full px-3 py-2 font-mono rounded-lg border st-border st-surface"
+                  />
+                </div>
+                <div>
+                  <MultiPhoneInput
+                    phones={myPhones}
+                    onChange={setMyPhones}
+                    label="Телефоны"
+                    labelClassName="block st-muted mb-1"
+                    inputClassName="w-full px-3 py-2 rounded-lg border st-border st-surface text-xs"
                   />
                 </div>
                 <div>
@@ -852,7 +886,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                     className="w-full px-3 py-2 rounded-lg border st-border st-surface"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block st-muted mb-1">Telegram (@username)</label>
                   <input
                     type="text"
@@ -1550,13 +1584,6 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               </div>
               {pwdMessage && <div className="text-xs st-accent-text">{pwdMessage}</div>}
             </form>
-
-            <LegalAgreementsPanel
-              currentUser={currentUser}
-              brandName={brandAbout?.brandName}
-              compact
-              onAccepted={onLegalAccepted}
-            />
           </div>
         )}
 
@@ -1601,7 +1628,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               </div>
             )}
 
-            <div className="max-h-72 overflow-y-auto divide-y st-border border st-border rounded-xl">
+            <div className="max-h-[440px] overflow-y-auto divide-y st-border border st-border rounded-xl">
               {filteredUsers.map((u) => {
                 const isFired = u.employmentStatus === 'fired' || !u.active;
                 const isStaffAccount = u.role === 'admin' || u.role === 'trainer';
@@ -1611,109 +1638,114 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 const isSelf = u.id === currentUser.id;
                 const isResetting = resetTargetId === u.id;
                 const isEditingRow = editingUserId === u.id;
+                const studioLabel = u.studioId
+                  ? studios.find((s) => s.id === u.studioId)?.name || 'Студия'
+                  : 'Вся сеть';
 
                 return (
-                  <div key={u.id} className="p-3 space-y-2 text-xs">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={`font-semibold ${isFired ? 'line-through st-muted' : ''}`}>
-                            {u.name}
-                          </span>
-                          <span className="font-mono st-muted">({u.login})</span>
-                          <span className="font-mono text-[11px] st-accent-text font-medium">
-                            {ROLE_SHORT[u.role]}
-                          </span>
-                          <span
-                            className={`text-[11px] font-medium ${
-                              isFired
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : isStaffAccount && !isOwnerConfirmed
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
+                  <div key={u.id} className="p-3.5 space-y-2.5 text-xs">
+                    {/* Upper Block: User Information */}
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <span className={`text-[13px] font-semibold ${isFired ? 'line-through st-muted' : ''}`}>
+                          {u.name}
+                        </span>
+                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded st-surface-muted border st-border">
+                          Логин: {u.login}
+                        </span>
+                        <span className="font-mono text-[11px] st-accent-text font-semibold">
+                          {ROLE_SHORT[u.role]}
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            isFired
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : isStaffAccount && !isOwnerConfirmed
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {isFired
+                            ? '● Уволен (в архиве, вход закрыт)'
+                            : isStaffAccount && !isOwnerConfirmed
+                            ? '● Работает (ожидает подтверждения владельца)'
+                            : '● Активен (допуск разрешён)'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] st-muted font-mono leading-relaxed">
+                        {studioLabel} · {formatPhonesInline(u, 'Тел. не указан')} · {u.email || 'E-mail не указан'} ·{' '}
+                        {u.telegramHandle || 'Telegram —'} ·{' '}
+                        {u.emailVerified ? 'E-mail подтверждён' : 'Не подтверждён'}
+                        {u.lastLoginAt ? ` · Вход: ${u.lastLoginAt}` : ''}
+                      </div>
+                    </div>
+
+                    {/* Lower Block: Action Buttons Bar */}
+                    {canManageTarget && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t st-border/60">
+                        {isOwner && isStaffAccount && !isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleOwnerApproval(u)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border cursor-pointer whitespace-nowrap font-medium ${
+                              isOwnerConfirmed
+                                ? 'border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                                : 'border-emerald-400 bg-emerald-600 text-white'
                             }`}
                           >
-                            {isFired
-                              ? '● Уволен (в архиве, вход закрыт)'
-                              : isStaffAccount && !isOwnerConfirmed
-                              ? '● Работает (ожидает подтверждения владельца)'
-                              : '● Активен (допуск разрешён)'}
-                          </span>
-                        </div>
-                        <div className="text-[11px] st-muted mt-0.5 font-mono">
-                          {u.phone || 'Тел. не указан'} · {u.email || 'E-mail не указан'} ·{' '}
-                          {u.telegramHandle || 'Telegram —'} ·{' '}
-                          {u.emailVerified ? 'E-mail подтверждён' : 'Не подтверждён'}
-                          {u.lastLoginAt ? ` · Вход: ${u.lastLoginAt}` : ''}
-                        </div>
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>
+                              {isOwnerConfirmed ? 'Снять подтверждение' : 'Подтвердить доступ'}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => openEditUserRow(u)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border hover:opacity-85 cursor-pointer whitespace-nowrap"
+                        >
+                          <Pencil className="w-3 h-3 st-accent-text" />
+                          <span>{isEditingRow ? 'Скрыть' : 'Изменить'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTargetId(isResetting ? null : u.id);
+                            setResetPwdInput('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border st-border hover:opacity-85 cursor-pointer whitespace-nowrap"
+                        >
+                          <KeyRound className="w-3 h-3 st-accent-text" />
+                          <span>Сбросить пароль</span>
+                        </button>
+
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleEmploymentStatus(u)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border cursor-pointer whitespace-nowrap ${
+                              isFired
+                                ? 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                                : 'border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {isFired ? (
+                              <>
+                                <UserCheck className="w-3 h-3" />
+                                <span>Восстановить</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserX className="w-3 h-3" />
+                                <span>Уволить / закрыть доступ</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
-
-                      {canManageTarget && (
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          {isOwner && isStaffAccount && !isSelf && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleOwnerApproval(u)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer whitespace-nowrap font-medium ${
-                                isOwnerConfirmed
-                                  ? 'border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
-                                  : 'border-emerald-400 bg-emerald-600 text-white'
-                              }`}
-                            >
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>
-                                {isOwnerConfirmed ? 'Снять подтверждение' : 'Подтвердить доступ'}
-                              </span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => openEditUserRow(u)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border st-border hover:opacity-85 cursor-pointer whitespace-nowrap"
-                          >
-                            <Pencil className="w-3 h-3 st-accent-text" />
-                            <span>{isEditingRow ? 'Скрыть' : 'Изменить'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetTargetId(isResetting ? null : u.id);
-                              setResetPwdInput('');
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border st-border hover:opacity-85 cursor-pointer whitespace-nowrap"
-                          >
-                            <KeyRound className="w-3 h-3 st-accent-text" />
-                            <span>Сбросить пароль</span>
-                          </button>
-
-                          {!isSelf && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleEmploymentStatus(u)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer whitespace-nowrap ${
-                                isFired
-                                  ? 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                                  : 'border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300'
-                              }`}
-                            >
-                              {isFired ? (
-                                <>
-                                  <UserCheck className="w-3 h-3" />
-                                  <span>Восстановить</span>
-                                </>
-                              ) : (
-                                <>
-                                  <UserX className="w-3 h-3" />
-                                  <span>Уволить / закрыть доступ</span>
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    )}
 
                     {isEditingRow && (
                       <div className="p-3 rounded-lg st-surface-muted border st-border space-y-2">
@@ -1727,10 +1759,10 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                           />
                           <input
                             type="text"
-                            value={editUserPhone}
-                            onChange={(e) => setEditUserPhone(e.target.value)}
-                            placeholder="Телефон"
-                            className="px-2.5 py-1.5 text-xs rounded border st-border st-surface"
+                            value={editUserLogin}
+                            onChange={(e) => setEditUserLogin(e.target.value)}
+                            placeholder="Индивидуальный логин"
+                            className="px-2.5 py-1.5 text-xs font-mono rounded border st-border st-surface"
                           />
                           <input
                             type="email"
@@ -1751,9 +1783,18 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                             onChange={(e) => setEditUserStudioId(e.target.value)}
                             className="px-2 py-1.5 text-xs rounded border st-border st-surface"
                           >
-                            <option value="">Без привязки к студии</option>
+                            <option
+                              value=""
+                              className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            >
+                              Вся сеть (без привязки к студии)
+                            </option>
                             {studios.map((s) => (
-                              <option key={s.id} value={s.id}>
+                              <option
+                                key={s.id}
+                                value={s.id}
+                                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                              >
                                 {s.name}
                               </option>
                             ))}
@@ -1764,11 +1805,41 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                               onChange={(e) => setEditUserRole(e.target.value as UserRole)}
                               className="px-2 py-1.5 text-xs rounded border st-border st-surface"
                             >
-                              <option value="admin">Админ</option>
-                              <option value="trainer">Тренер</option>
-                              <option value="client">Клиент</option>
+                              <option
+                                value="owner"
+                                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                              >
+                                Владелец
+                              </option>
+                              <option
+                                value="admin"
+                                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                              >
+                                Админ
+                              </option>
+                              <option
+                                value="trainer"
+                                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                              >
+                                Тренер
+                              </option>
+                              <option
+                                value="client"
+                                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                              >
+                                Клиент
+                              </option>
                             </select>
                           )}
+                          <div className="sm:col-span-3 pt-1">
+                            <MultiPhoneInput
+                              phones={editUserPhones}
+                              onChange={setEditUserPhones}
+                              label="Телефоны пользователя"
+                              labelClassName="block text-[11px] st-muted mb-1"
+                              inputClassName="w-full px-2.5 py-1.5 text-xs rounded border st-border st-surface"
+                            />
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           {u.role === 'trainer' ? (
@@ -1860,7 +1931,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <UserPlus className="w-3.5 h-3.5 st-accent-text" />
-                <span>Добавить пользователя с паролем и E-mail</span>
+                <span>Добавить пользователя с индивидуальным логином, паролем и E-mail</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
@@ -1882,7 +1953,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="Логин"
+                  minLength={2}
+                  placeholder="Индивидуальный логин (без пробелов)"
                   value={uLogin}
                   onChange={(e) => setULogin(e.target.value)}
                   className="px-2.5 py-1.5 text-xs font-mono rounded border st-border st-surface"
@@ -1898,12 +1970,49 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 />
                 <select
                   value={uRole}
-                  onChange={(e) => setURole(e.target.value as UserRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as UserRole;
+                    setURole(nextRole);
+                    if (nextRole === 'owner') {
+                      setUStudioId('');
+                    } else if (!uStudioId) {
+                      setUStudioId(
+                        currentUser.role === 'admin' && currentUser.studioId
+                          ? currentUser.studioId
+                          : studios[0]?.id || ''
+                      );
+                    }
+                  }}
                   className="px-2 py-1.5 text-xs rounded border st-border st-surface"
                 >
-                  {isOwner && <option value="admin">Админ</option>}
-                  <option value="trainer">Тренер</option>
-                  <option value="client">Клиент</option>
+                  {isOwner && (
+                    <option
+                      value="owner"
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      Владелец
+                    </option>
+                  )}
+                  {isOwner && (
+                    <option
+                      value="admin"
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      Админ
+                    </option>
+                  )}
+                  <option
+                    value="trainer"
+                    className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
+                    Тренер
+                  </option>
+                  <option
+                    value="client"
+                    className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
+                    Клиент
+                  </option>
                 </select>
                 <select
                   value={uStudioId}
@@ -1911,12 +2020,33 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   disabled={currentUser.role === 'admin' && Boolean(currentUser.studioId)}
                   className="px-2 py-1.5 text-xs rounded border st-border st-surface disabled:opacity-65"
                 >
+                  {isOwner && (
+                    <option
+                      value=""
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      Вся сеть (без привязки к студии)
+                    </option>
+                  )}
                   {studios.map((s) => (
-                    <option key={s.id} value={s.id}>
+                    <option
+                      key={s.id}
+                      value={s.id}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
                       {s.name}
                     </option>
                   ))}
                 </select>
+                <div className="sm:col-span-2 pt-1">
+                  <MultiPhoneInput
+                    phones={uPhones}
+                    onChange={setUPhones}
+                    label="Телефоны"
+                    labelClassName="block text-[11px] st-muted mb-1"
+                    inputClassName="w-full px-2.5 py-1.5 text-xs rounded border st-border st-surface"
+                  />
+                </div>
               </div>
               <div className="flex items-center justify-between pt-1">
                 <span className="text-xs st-accent-text">{userMsg}</span>
@@ -2309,6 +2439,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       {showAndroidHub && (
         <AndroidAppsModal
           brandName={brandAbout?.brandName}
+          publicDomainUrl={sysSettings.domainUrl || publicDomainUrl}
           showApkInstructions={isOwner}
           onClose={() => setShowAndroidHub(false)}
         />

@@ -2781,7 +2781,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
           ref={(el) => {
             cardRefs.current.timer = el;
           }}
-          className={`${heightClass} rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 flex flex-col justify-between gap-2 overflow-y-auto ${
+          className={`${heightClass} rounded-2xl bg-gradient-to-br from-white/75 via-sky-50/40 to-cyan-50/30 dark:from-slate-900/70 dark:via-slate-900/50 dark:to-cyan-950/25 backdrop-blur-xl border border-white/75 dark:border-white/15 shadow-[0_8px_24px_-12px_rgba(14,116,144,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.12)] p-2.5 flex flex-col justify-between gap-2 overflow-y-auto ${
             isBeingDragged ? 'opacity-50 ring-1 ring-cyan-500/60' : ''
           }`}
         >
@@ -2801,16 +2801,16 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                 }
               >
                 {timerCollapsed ? (
-                  <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                  <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-slate-500 dark:text-slate-400 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 shrink-0" />
                 ) : (
-                  <ChevronUp className="w-3.5 h-3.5 mt-0.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                  <ChevronUp className="w-3.5 h-3.5 mt-0.5 text-slate-500 dark:text-slate-400 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 shrink-0" />
                 )}
                 <div className="min-w-0">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 truncate">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
                     Управление таймером
                   </div>
                   {!timerCollapsed && (
-                    <div className="text-[10px] font-mono text-slate-500 mt-0.5 tabular-nums">
+                    <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
                       Прошло: {formatTimer(exerciseElapsedSec)} · Цель: {formatTimer(exerciseTargetSec)}
                     </div>
                   )}
@@ -2825,7 +2825,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                   ? 'text-rose-600 dark:text-rose-400 animate-pulse'
                   : exerciseRemainingSec <= 10 && exerciseState === 'running'
                   ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-cyan-700 dark:text-cyan-400'
+                  : 'text-cyan-700 dark:text-cyan-300'
               }`}
             >
               {formatTimer(exerciseRemainingSec)}
@@ -2834,9 +2834,10 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
 
           {!timerCollapsed && (
             <>
-              {/* Volumetric 3D iPod-style Timer Wheel */}
-              <div className="pt-1.5 pb-1 border-t border-slate-100 dark:border-slate-800 flex flex-col items-center">
+              {/* Liquid Glass iPod-style Timer Wheel */}
+              <div className="pt-1.5 pb-1 border-t border-white/60 dark:border-white/10 flex flex-col items-center">
                 <IpodRotaryWheel
+                  appearance="liquid_glass"
                   ariaLabel="Круглый регулятор таймера"
                   size={186}
                   stepAngleDeg={18}
@@ -2920,12 +2921,12 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
               </div>
 
               {timerExpired && (
-                <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-rose-50/75 dark:bg-rose-950/40 backdrop-blur-md border border-rose-200/80 dark:border-rose-500/30 text-[10px] font-medium text-rose-700 dark:text-rose-300">
                   <span>Время вышло (00:00)</span>
                   <button
                     type="button"
                     onClick={() => applyTimerDuration(exerciseTargetSec + 30)}
-                    className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] cursor-pointer"
+                    className="px-1.5 py-0.5 rounded bg-rose-600/90 hover:bg-rose-600 text-white font-mono text-[10px] cursor-pointer"
                   >
                     +30с
                   </button>
@@ -2933,7 +2934,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
               )}
 
               {/* Timer Audio Signal & Volume Controls */}
-              <div className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-1">
+              <div className="px-2 py-1.5 rounded-xl border border-white/65 dark:border-white/12 bg-white/45 dark:bg-white/[0.04] backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] space-y-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -2955,10 +2956,10 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                         ? 'Выключить звуковой сигнал таймера'
                         : 'Включить звуковой сигнал таймера'
                     }
-                    className={`p-1 rounded border cursor-pointer shrink-0 ${
+                    className={`p-1 rounded-md border backdrop-blur-sm cursor-pointer shrink-0 transition-colors ${
                       timerAudioPrefs.enabled && timerAudioPrefs.volumePct > 0
-                        ? 'border-cyan-500/50 bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-400'
+                        ? 'border-cyan-400/50 bg-cyan-500/15 dark:bg-cyan-400/15 text-cyan-700 dark:text-cyan-300'
+                        : 'border-white/70 dark:border-white/15 bg-white/50 dark:bg-white/[0.05] text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     {timerAudioPrefs.enabled && timerAudioPrefs.volumePct > 0 ? (
@@ -2991,7 +2992,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                     className="flex-1 min-w-0 cursor-pointer accent-cyan-600"
                   />
 
-                  <span className="w-8 text-right font-mono text-[10px] font-semibold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                  <span className="w-8 text-right font-mono text-[10px] font-semibold tabular-nums text-slate-700 dark:text-slate-200 shrink-0">
                     {timerAudioPrefs.enabled && timerAudioPrefs.volumePct > 0
                       ? `${timerAudioPrefs.volumePct}%`
                       : 'Выкл'}
@@ -3008,7 +3009,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                       playCountdownDoneTone(testVol);
                     }}
                     title="Проверить громкость сигнала таймера"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-white/75 dark:border-white/15 bg-white/60 dark:bg-white/[0.06] text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:bg-white/85 dark:hover:bg-white/15 cursor-pointer shrink-0 transition-colors"
                   >
                     <Bell className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
                     <span>Тест</span>
@@ -3736,7 +3737,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
           ref={(el) => {
             cardRefs.current.winchControl = el;
           }}
-          className={`shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-2 ${
+          className={`shrink-0 rounded-2xl bg-gradient-to-br from-white/75 via-sky-50/40 to-cyan-50/30 dark:from-slate-900/70 dark:via-slate-900/50 dark:to-cyan-950/25 backdrop-blur-xl border border-white/75 dark:border-white/15 shadow-[0_8px_24px_-12px_rgba(14,116,144,0.22),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.12)] p-2.5 space-y-2 ${
             isBeingDragged ? 'opacity-50 ring-1 ring-cyan-500/60' : ''
           }`}
         >
@@ -3757,11 +3758,11 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                     : 'Свернуть панель управления лебёдкой 220 В'
                 }
               >
-                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 min-w-0">
                   {winchControlCollapsed ? (
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 shrink-0" />
                   ) : (
-                    <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-cyan-500 shrink-0" />
+                    <ChevronUp className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 shrink-0" />
                   )}
                   <Zap className="w-3 h-3 text-amber-500 shrink-0" />
                   <span className="truncate">Лебёдка 220 В (ПЧ)</span>
@@ -3769,7 +3770,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
               </button>
             </div>
             <span
-              className={`px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 ${winchStatusMeta.cls}`}
+              className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold shrink-0 backdrop-blur-sm ${winchStatusMeta.cls}`}
             >
               {winchStatusMeta.label}
             </span>
@@ -3777,19 +3778,19 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
 
           {!winchControlCollapsed && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800/60 text-[10px]">
-                <span className="text-slate-600 dark:text-slate-300 truncate">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl border border-white/65 dark:border-white/12 bg-white/45 dark:bg-white/[0.04] backdrop-blur-md text-[10px]">
+                <span className="text-slate-700 dark:text-slate-300 truncate">
                   Отсечка: <strong className="font-mono">{effectiveMaxThresholdKg} кг</strong>
                 </span>
                 <span
                   className={`font-mono shrink-0 ${
                     winchControllerConnected
                       ? liveSensors.winch.virtualMode
-                        ? 'text-cyan-600 dark:text-cyan-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
+                        ? 'text-cyan-700 dark:text-cyan-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
                       : esp32Connected
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-amber-700 dark:text-amber-300'
                   }`}
                 >
                   {winchControllerConnected
@@ -3802,9 +3803,9 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                 </span>
               </div>
 
-              {/* VFD Frequency & Speed Digital Readout */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-900 text-cyan-300 dark:bg-slate-950 font-mono tabular-nums">
-                <span className="text-[10px] uppercase tracking-wider text-slate-400">
+              {/* Liquid Glass VFD Frequency & Speed Digital Readout */}
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-white/80 dark:border-white/15 bg-white/60 dark:bg-white/[0.06] backdrop-blur-md text-cyan-800 dark:text-cyan-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] font-mono tabular-nums">
+                <span className="text-[10px] uppercase tracking-wider text-slate-600 dark:text-slate-300">
                   Частотник ПЧ
                 </span>
                 <span className="text-xs font-bold">
@@ -3812,9 +3813,10 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                 </span>
               </div>
 
-              {/* Volumetric 3D iPod-style VFD & Winch Wheel */}
+              {/* Liquid Glass iPod-style VFD & Winch Wheel */}
               <div className="py-0.5 flex flex-col items-center">
                 <IpodRotaryWheel
+                  appearance="liquid_glass"
                   ariaLabel="Регулятор частотника лебёдки 220 В"
                   size={192}
                   stepAngleDeg={18}
@@ -3909,9 +3911,9 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
               </div>
 
               {/* Safety toggles tied to Target Weight */}
-              <div className="space-y-1 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800">
+              <div className="space-y-1 text-[11px] pt-1.5 border-t border-white/60 dark:border-white/10">
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="text-slate-700 dark:text-slate-300">
+                  <span className="text-slate-700 dark:text-slate-200">
                     Автоблок при целевой тяге ({effectiveMaxThresholdKg} кг)
                   </span>
                   <input
@@ -3922,7 +3924,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
                   />
                 </label>
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="text-slate-700 dark:text-slate-300">
+                  <span className="text-slate-700 dark:text-slate-200">
                     Автокоррекция веса ({safeTargetWinchKg} ±2 кг)
                   </span>
                   <input
@@ -3940,7 +3942,7 @@ export const LiveTrainingSessionView: React.FC<LiveSessionProps> = ({
               </div>
 
               {winchLastCmdMsg && (
-                <div className="px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/70 text-[10px] text-slate-600 dark:text-slate-300 leading-snug">
+                <div className="px-2.5 py-1 rounded-xl border border-white/65 dark:border-white/12 bg-white/45 dark:bg-white/[0.04] backdrop-blur-md text-[10px] text-slate-700 dark:text-slate-300 leading-snug">
                   {winchLastCmdMsg}
                 </div>
               )}

@@ -9,10 +9,8 @@ import {
   Cake,
   Settings2,
   Inbox,
-  QrCode,
   Copy,
   Check,
-  ExternalLink,
   CheckCircle2,
   AlertCircle,
   Search,
@@ -27,31 +25,38 @@ import type {
   NotificationChannel,
   NotificationLog,
   NotificationTemplate,
-  PromoCode,
   Studio,
   UserAccount,
 } from '../types';
 import { apiRequest } from '../utils/api';
+import {
+  buildClientCabinetUrl,
+  buildPublicBookingUrl,
+  resolvePublicOrigin,
+} from '../utils/publicUrl';
+import {
+  doesEntityMatchPhoneQuery,
+  formatPhonesInline,
+} from '../utils/phoneFormat';
 
 interface NotificationsCenterProps {
   currentUser?: UserAccount;
   studios: Studio[];
   clients: ClientProfile[];
   bookings: Booking[];
-  promos: PromoCode[];
   clientSubscriptions: ClientSubscription[];
   templates: NotificationTemplate[];
   logs: NotificationLog[];
   messagingSettings?: MessagingSettings;
   messengerMessages: MessengerMessage[];
   birthdayAutomationEnabled?: boolean;
+  publicDomainUrl?: string;
   onBirthdayAutomationToggle?: (enabled: boolean) => void;
   onTemplateAdded: (t: NotificationTemplate) => void;
   onLogsAdded: (logs: NotificationLog[]) => void;
   onMessagingSettingsUpdated: (s: MessagingSettings) => void;
   onMessengerMessageAdded: (m: MessengerMessage) => void;
   onMessengerMarkedRead: (clientId?: string) => void;
-  onOpenPublicBookingPreview: (query: string) => void;
 }
 
 const VARIABLES = [
@@ -77,22 +82,22 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
   studios,
   clients,
   bookings,
-  promos,
   clientSubscriptions,
   templates,
   logs,
   messagingSettings,
   messengerMessages,
   birthdayAutomationEnabled = true,
+  publicDomainUrl,
   onBirthdayAutomationToggle,
   onTemplateAdded,
   onLogsAdded,
   onMessagingSettingsUpdated,
   onMessengerMessageAdded,
   onMessengerMarkedRead,
-  onOpenPublicBookingPreview,
 }) => {
-  const [subTab, setSubTab] = useState<'inbox' | 'broadcast' | 'settings' | 'online_links'>('inbox');
+  const activePublicOrigin = resolvePublicOrigin(publicDomainUrl);
+  const [subTab, setSubTab] = useState<'inbox' | 'broadcast' | 'settings'>('inbox');
 
   // --- INBOX STATE ---
   const [selectedChatClientId, setSelectedChatClientId] = useState<string>(clients[0]?.id || '');
@@ -176,11 +181,6 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
   const [testEmailTo, setTestEmailTo] = useState('');
   const [cfgSaving, setCfgSaving] = useState(false);
   const [cfgStatus, setCfgStatus] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // --- ONLINE BOOKING LINKS STATE ---
-  const [linkStudioId, setLinkStudioId] = useState(studios[0]?.id || '');
-  const [linkClientId, setLinkClientId] = useState('');
-  const [linkPromo, setLinkPromo] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
 
   const copyText = async (key: string, text: string) => {
@@ -212,7 +212,12 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
         return { client: cl, msgs, lastMsg, unread };
       })
       .filter((row) => {
-        if (q && !row.client.name.toLowerCase().includes(q) && !row.client.phone.includes(q)) {
+        const qDigits = q.replace(/\D/g, '');
+        if (
+          q &&
+          !row.client.name.toLowerCase().includes(q) &&
+          !doesEntityMatchPhoneQuery(row.client, q, qDigits)
+        ) {
           return false;
         }
         if (chatChannelFilter !== 'all' && row.msgs.length === 0) return false;
@@ -347,7 +352,10 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
     const nextBk = bookings.find((b) => b.clientId === sampleClient.id && b.status !== 'cancelled');
     const st = studios.find((s) => s.id === (nextBk?.studioId || sampleClient.studioId)) || studios[0];
     const activeSub = clientSubscriptions.find((s) => s.clientId === sampleClient.id && s.status === 'active');
-    const cabinetUrl = `${window.location.origin}/?cabinet=client&clientId=${sampleClient.id}`;
+    const cabinetUrl = buildClientCabinetUrl({
+      domainUrl: publicDomainUrl,
+      clientId: sampleClient.id,
+    });
 
     return body
       .replace(/\{\{client_name\}\}/g, sampleClient.name)
@@ -359,7 +367,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
       .replace(/\{\{amount\}\}/g, String(nextBk?.finalAmountRub || 4200))
       .replace(/\{\{remaining_sessions\}\}/g, String(activeSub?.remainingSessions ?? 0))
       .replace(/\{\{cabinet_link\}\}/g, cabinetUrl);
-  }, [body, clients, selectedClientIds, bookings, studios, clientSubscriptions]);
+  }, [body, clients, selectedClientIds, bookings, studios, clientSubscriptions, publicDomainUrl]);
 
   const handleSend = async () => {
     if (!selectedClientIds.length || !body.trim()) return;
@@ -536,21 +544,10 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
     }
   };
 
-  // --- ONLINE LINK GENERATOR ---
-  const generatedBookingQuery = useMemo(() => {
-    const params = new URLSearchParams();
-    params.set('book', '1');
-    if (linkStudioId) params.set('studio', linkStudioId);
-    if (linkClientId) params.set('clientId', linkClientId);
-    if (linkPromo) params.set('promo', linkPromo);
-    return `?${params.toString()}`;
-  }, [linkStudioId, linkClientId, linkPromo]);
-
-  const fullBookingUrl = `${window.location.origin}/${generatedBookingQuery}`;
-  const tgWebhookUrl = `${window.location.origin}/api/webhooks/telegram`;
-  const waWebhookUrl = `${window.location.origin}/api/webhooks/whatsapp`;
-  const maxWebhookUrl = `${window.location.origin}/api/webhooks/max`;
-  const vkWebhookUrl = `${window.location.origin}/api/webhooks/vk`;
+  const tgWebhookUrl = `${activePublicOrigin}/api/webhooks/telegram`;
+  const waWebhookUrl = `${activePublicOrigin}/api/webhooks/whatsapp`;
+  const maxWebhookUrl = `${activePublicOrigin}/api/webhooks/max`;
+  const vkWebhookUrl = `${activePublicOrigin}/api/webhooks/vk`;
 
   return (
     <div className="space-y-5">
@@ -565,7 +562,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
             }`}
           >
             <Inbox className="w-3.5 h-3.5 st-accent-text" />
-            <span>Диалоги (Мессенджеры)</span>
+            <span>Чат с клиентами</span>
             {totalUnreadCount > 0 && (
               <span className="font-mono text-[11px] font-bold st-accent-text">· {totalUnreadCount}</span>
             )}
@@ -591,17 +588,6 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
           >
             <Settings2 className="w-3.5 h-3.5 st-accent-text" />
             <span>Настройка Email и ботов</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubTab('online_links')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg cursor-pointer transition-colors ${
-              subTab === 'online_links' ? 'st-surface shadow-sm font-semibold' : 'st-muted hover:opacity-90'
-            }`}
-          >
-            <QrCode className="w-3.5 h-3.5 st-accent-text" />
-            <span>Онлайн-запись (ссылки)</span>
           </button>
         </div>
 
@@ -701,7 +687,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                   <div>
                     <div className="font-display text-base font-bold">{activeChatClient.name}</div>
                     <div className="text-xs st-muted font-mono">
-                      {activeChatClient.telegram || 'Telegram не указан'} · {activeChatClient.phone || 'тел. не указан'}
+                      {activeChatClient.telegram || 'Telegram не указан'} · {formatPhonesInline(activeChatClient, 'тел. не указан')}
                       {activeChatClient.max ? ` · MAX: ${activeChatClient.max}` : ''}
                       {activeChatClient.vk ? ` · VK: ${activeChatClient.vk}` : ''}
                       {activeChatClient.email ? ` · ${activeChatClient.email}` : ''}
@@ -712,7 +698,11 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                       type="button"
                       onClick={() =>
                         setReplyText((prev) =>
-                          `${prev}${prev ? ' ' : ''}${window.location.origin}/?book=1&studio=${activeChatClient.studioId}&clientId=${activeChatClient.id}`
+                          `${prev}${prev ? ' ' : ''}${buildPublicBookingUrl({
+                            domainUrl: publicDomainUrl,
+                            studioId: activeChatClient.studioId,
+                            clientId: activeChatClient.id,
+                          })}`
                         )
                       }
                       className="px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-80 cursor-pointer"
@@ -723,7 +713,10 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                       type="button"
                       onClick={() =>
                         setReplyText((prev) =>
-                          `${prev}${prev ? ' ' : ''}${window.location.origin}/?cabinet=client&clientId=${activeChatClient.id}`
+                          `${prev}${prev ? ' ' : ''}${buildClientCabinetUrl({
+                            domainUrl: publicDomainUrl,
+                            clientId: activeChatClient.id,
+                          })}`
                         )
                       }
                       className="px-2.5 py-1.5 rounded-lg border st-border text-xs font-medium hover:opacity-80 cursor-pointer"
@@ -1359,7 +1352,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
 
                 <div>
                   <label className="block text-xs st-muted mb-1">
-                    Webhook URL для входящих сообщений (попадают в «Диалоги»)
+                    Webhook URL для входящих сообщений (попадают в «Чат с клиентами»)
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -1382,7 +1375,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                 <div className="p-3 rounded-lg st-surface-muted border st-border text-[11px] space-y-1">
                   <div className="font-semibold">Как настроить Telegram:</div>
                   <div>1. Создайте бота в @BotFather (`/newbot`) и вставьте Token выше.</div>
-                  <div>2. Нажмите «Проверить токен», затем установите Webhook на адрес выше — ответы клиентов сразу появятся во вкладке «Диалоги (Мессенджеры)».</div>
+                  <div>2. Нажмите «Проверить токен», затем установите Webhook на адрес выше — ответы клиентов сразу появятся во вкладке «Чат с клиентами».</div>
                 </div>
 
                 <div className="flex flex-wrap justify-end gap-2">
@@ -1632,7 +1625,7 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
 
                 <div>
                   <label className="block text-xs st-muted mb-1">
-                    Webhook URL для входящих сообщений MAX (попадают в «Диалоги»)
+                    Webhook URL для входящих сообщений MAX (попадают в «Чат с клиентами»)
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -1866,116 +1859,6 @@ export const NotificationsCenterView: React.FC<NotificationsCenterProps> = ({
                   </div>
                 )}
               </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== TAB 4: ONLINE BOOKING LINKS & FLOW ==================== */}
-      {subTab === 'online_links' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: Link Generator */}
-          <div className="lg:col-span-7 rounded-xl st-surface border st-border p-5 space-y-4">
-            <h3 className="font-display text-lg font-bold">
-              Генератор онлайн-ссылок для записи клиентов
-            </h3>
-            <p className="text-xs st-muted leading-relaxed">
-              Эту ссылку можно разместить на сайте, в Instagram/VK, в кнопке Telegram-бота или отправить лично клиенту в переписке. Авторизация по паролю клиенту не требуется — заявка мгновенно попадёт к администратору.
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs st-muted mb-1">Студия (филиал)</label>
-                <select
-                  value={linkStudioId}
-                  onChange={(e) => setLinkStudioId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface"
-                >
-                  {studios.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs st-muted mb-1">Персонально для клиента</label>
-                <select
-                  value={linkClientId}
-                  onChange={(e) => setLinkClientId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface"
-                >
-                  <option value="">Публичная ссылка (любой клиент)</option>
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs st-muted mb-1">Промокод в ссылке</label>
-                <select
-                  value={linkPromo}
-                  onChange={(e) => setLinkPromo(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface"
-                >
-                  <option value="">Без промокода</option>
-                  {promos.filter((p) => p.active).map((p) => (
-                    <option key={p.id} value={p.code}>
-                      {p.code} (−{p.discountPercent}%)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl st-surface-muted border st-border space-y-2">
-              <div className="text-[11px] font-mono st-muted">Готовая ссылка для онлайн-записи:</div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={fullBookingUrl}
-                  className="flex-1 min-w-[220px] px-3 py-2 text-xs font-mono rounded-lg border st-border st-surface"
-                />
-                <button
-                  type="button"
-                  onClick={() => copyText('booking_url', fullBookingUrl)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border st-border st-surface text-xs font-medium cursor-pointer"
-                >
-                  {copiedKey === 'booking_url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedKey === 'booking_url' ? 'Скопировано' : 'Копировать'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenPublicBookingPreview(generatedBookingQuery)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg st-accent-bg text-xs font-semibold cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Открыть форму как клиент</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Two Booking Scenarios Explained */}
-          <div className="lg:col-span-5 rounded-xl st-surface border st-border p-5 space-y-4">
-            <h3 className="font-display text-lg font-bold">Два способа записи клиента</h3>
-            <div className="space-y-3 text-xs">
-              <div className="p-3.5 rounded-lg st-surface-muted border st-border space-y-1.5">
-                <div className="font-semibold st-accent-text">
-                  1. По прямой онлайн-ссылке (`?book=1`)
-                </div>
-                <p className="st-muted leading-relaxed">
-                  Клиент переходит по ссылке из Telegram/WhatsApp/сайта без ввода пароля, выбирает студию, тренера, слот (строго внутри ваших часов приёма) и подтверждает телефон. Заявка сразу появляется в «Расписание и записи» и в «Диалогах».
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-lg st-surface-muted border st-border space-y-1.5">
-                <div className="font-semibold st-secondary-text">
-                  2. Через клиентское приложение (PWA)
-                </div>
-                <p className="st-muted leading-relaxed">
-                  Клиент открывает установленное на смартфон PWA-приложение, видит остаток абонемента, историю роста и тяги, нажимает «Записаться на сессию», выбирает время, общается с администратором во встроенном чате и получает Push-напоминания за 2 часа и в День рождения.
-                </p>
-              </div>
-            </div>
           </div>
         </div>
       )}

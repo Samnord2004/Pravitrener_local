@@ -10,12 +10,15 @@ import { promisify } from 'util';
 import bcrypt from 'bcryptjs';
 import nodemailer from 'nodemailer';
 import { WebSocketServer, WebSocket } from 'ws';
+import * as XLSX from 'xlsx';
 import { getDb, saveDb } from './server/db.ts';
 import type {
   UserAccount,
+  StoredUserAccount,
   UserRole,
   Studio,
   TrainerSchedule,
+  TrainerSchedulePattern,
   ServiceItem,
   PromoCode,
   SubscriptionPlan,
@@ -69,11 +72,18 @@ import { calculateMiScale2Metrics } from './src/utils/miScale2.ts';
 import { isValidStudioPhotoSrc } from './src/utils/reviews.ts';
 import {
   formatStudioOpenHours,
+  getStudioDaySchedule,
   getStudioHoursForDate,
   isTimeWithinOpenHours,
   isWeekendDate,
+  normalizeWeekendMode,
   parseStudioScheduleHours,
+  sanitizeStudioHolidays,
 } from './src/utils/studioHours.ts';
+import {
+  buildMultiMonthDateRange,
+  getMonDayOfWeek,
+} from './src/utils/trainerSchedule.ts';
 import {
   inferExerciseType,
   inferServiceCategory,
@@ -92,6 +102,13 @@ import {
   sanitizeExerciseImageUrl,
 } from './src/utils/exerciseTransfer.ts';
 import { sanitizeCertificateDesign } from './src/utils/certificateDesign.ts';
+import { normalizeDomainOrigin } from './src/utils/publicUrl.ts';
+import {
+  buildPhonePayload,
+  formatStoredPhone,
+  normalizePhoneDigitsForMatch,
+  normalizePhoneList,
+} from './src/utils/phoneFormat.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -246,6 +263,38 @@ function stripPassword(user: UserAccount & { passwordHash?: string }): UserAccou
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeClientPhoneDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
+function resolveClientProfileForUser(
+  db: { clients: ClientProfile[] },
+  user: Pick<UserAccount, 'id' | 'login' | 'role'>
+): ClientProfile | undefined {
+  const direct = db.clients.find((c) => c.userId === user.id);
+  if (direct) return direct;
+  if (user.role === 'client' && user.login.toLowerCase() === 'client') {
+    return db.clients[0];
+  }
+  return undefined;
+}
+
+const clientRegisterRateLimitMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkClientRegisterRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = clientRegisterRateLimitMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    clientRegisterRateLimitMap.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 20) return false;
+  entry.count += 1;
+  return true;
 }
 
 function redactClientForTrainer(client: ClientProfile): ClientProfile {
@@ -653,6 +702,7 @@ async function deliverExternalNotification(params: {
 async function startServer() {
   const app = express();
   app.use('/api/exercises/import', express.json({ limit: '50mb' }));
+  app.use('/api/clients/import', express.json({ limit: '25mb' }));
   app.use('/api/clients/:id/anamnesis-files', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '10mb' }));
 
@@ -687,6 +737,36 @@ async function startServer() {
     return { dateStr: `${y}-${m}-${d}`, monthDay: `${m}-${d}`, year: y };
   }
 
+  function resolveServerPublicOrigin(db: StudioDatabase, req?: express.Request): string {
+    const configured = normalizeDomainOrigin(
+      db.systemSettings?.domainUrl || db.systemSettings?.publicDomainUrl
+    );
+    if (configured) return configured;
+    if (req) {
+      const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)
+        ?.split(',')[0]
+        ?.trim();
+      const host = forwardedHost || req.get('host') || '';
+      if (host) {
+        const forwardedProto = (req.headers['x-forwarded-proto'] as string | undefined)
+          ?.split(',')[0]
+          ?.trim();
+        const proto = forwardedProto || req.protocol || 'https';
+        return `${proto}://${host}`.replace(/\/$/, '');
+      }
+    }
+    return '';
+  }
+
+  function buildServerCabinetUrl(
+    db: StudioDatabase,
+    clientId: string,
+    req?: express.Request
+  ): string {
+    const origin = resolveServerPublicOrigin(db, req);
+    return `${origin}/?cabinet=client&clientId=${encodeURIComponent(clientId)}`;
+  }
+
   function runBirthdayPushDispatch(options?: { force?: boolean; clientIds?: string[] }): NotificationLog[] {
     const db = getDb();
     if (!options?.force && db.birthdayAutomationEnabled === false) {
@@ -714,7 +794,7 @@ async function startServer() {
 
       const studio = db.studios.find((s) => s.id === cl.studioId) || db.studios[0];
       const activeSub = db.clientSubscriptions.find((s) => s.clientId === cl.id && s.status === 'active');
-      const cabinetLink = `/?cabinet=client&clientId=${cl.id}`;
+      const cabinetLink = buildServerCabinetUrl(db, cl.id);
 
       const rendered = birthdayTpl.body
         .replace(/\{\{client_name\}\}/g, cl.name)
@@ -844,9 +924,19 @@ async function startServer() {
     }
     const db = getDb();
     const q = login.trim().toLowerCase();
-    const found = db.users.find(
+    const qPhoneDigits = normalizeClientPhoneDigits(login);
+    let found = db.users.find(
       (u) => u.login.toLowerCase() === q || (u.email && u.email.toLowerCase() === q)
     );
+    if (!found && qPhoneDigits.length >= 10) {
+      const phoneMatches = db.users.filter((u) => {
+        const list = normalizePhoneList(u.phone, u.phones);
+        return list.some((p) => normalizeClientPhoneDigits(p) === qPhoneDigits);
+      });
+      if (phoneMatches.length === 1) {
+        found = phoneMatches[0];
+      }
+    }
     if (!found) {
       return res.status(401).json({ error: 'Неверный логин или пароль' });
     }
@@ -916,6 +1006,174 @@ async function startServer() {
     res.json({ token, user: stripPassword(found) });
   });
 
+  // Simple Self-Registration for Clients (PWA / Web Client App)
+  app.post('/api/auth/register-client', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkClientRegisterRateLimit(clientIp)) {
+      return res.status(429).json({
+        error: 'Слишком много попыток регистрации. Попробуйте снова через несколько минут.',
+      });
+    }
+
+    const body = (req.body || {}) as {
+      name?: string;
+      phone?: string;
+      phones?: string[];
+      login?: string;
+      password?: string;
+      email?: string;
+      studioId?: string;
+    };
+
+    const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
+    const regPhonePayload = buildPhonePayload(
+      Array.isArray(body.phones) ? body.phones : body.phone ? [body.phone] : [],
+      body.phone
+    );
+    const cleanPhone = regPhonePayload.phone;
+    const cleanPhones = regPhonePayload.phones;
+    const phoneDigits = normalizeClientPhoneDigits(cleanPhone);
+    const cleanLogin = typeof body.login === 'string' ? body.login.trim() : '';
+    const rawPassword = typeof body.password === 'string' ? body.password : '';
+    const cleanEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      return res.status(400).json({ error: 'Укажите имя и фамилию (от 2 до 100 символов)' });
+    }
+    if (phoneDigits.length < 7) {
+      return res.status(400).json({ error: 'Укажите корректный номер телефона' });
+    }
+    if (!/^\S{2,64}$/.test(cleanLogin)) {
+      return res.status(400).json({
+        error: 'Логин должен содержать от 2 до 64 символов без пробелов',
+      });
+    }
+    if (rawPassword.length < 6 || rawPassword.length > 128) {
+      return res.status(400).json({
+        error: 'Пароль должен содержать от 6 до 128 символов',
+      });
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Указан некорректный формат E-mail' });
+    }
+
+    const db = getDb();
+    if (db.users.some((u) => u.login.toLowerCase() === cleanLogin.toLowerCase())) {
+      return res.status(409).json({
+        error: 'Этот логин уже занят. Выберите другой или войдите в кабинет.',
+      });
+    }
+    if (cleanEmail && db.users.some((u) => u.email && u.email.toLowerCase() === cleanEmail)) {
+      return res.status(409).json({
+        error: 'Этот E-mail уже зарегистрирован. Попробуйте войти по почте или восстановить пароль.',
+      });
+    }
+
+    const matchedStudio =
+      (typeof body.studioId === 'string' &&
+        body.studioId.trim() &&
+        db.studios.find((s) => s.id === body.studioId!.trim() && s.active !== false)) ||
+      db.studios.find((s) => s.active !== false) ||
+      db.studios[0];
+    const resolvedStudioId = matchedStudio?.id ?? null;
+
+    const initials =
+      cleanName
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p[0]?.toUpperCase() || '')
+        .join('') || 'КЛ';
+
+    const nowStamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const newUser: StoredUserAccount = {
+      id: uid('u'),
+      login: cleanLogin,
+      passwordHash: bcrypt.hashSync(rawPassword, 8),
+      name: cleanName,
+      role: 'client',
+      studioId: resolvedStudioId,
+      phone: cleanPhone,
+      phones: cleanPhones,
+      email: cleanEmail,
+      emailVerified: false,
+      employmentStatus: 'working',
+      ownerApproved: true,
+      ownerApprovedAt: nowStamp,
+      ownerApprovedBy: 'Самостоятельная регистрация клиента',
+      tokenVersion: 1,
+      lastLoginAt: nowStamp,
+      telegramHandle: '',
+      avatarInitials: initials,
+      active: true,
+    };
+    db.users.push(newUser);
+
+    // Link existing unclaimed studio client profile by phone/email so past sessions & anthropometry appear automatically
+    let linkedClientProfile = db.clients.find(
+      (c) =>
+        !c.userId &&
+        ((phoneDigits.length >= 7 &&
+          normalizePhoneList(c.phone, c.phones).some(
+            (p) => normalizeClientPhoneDigits(p) === phoneDigits
+          )) ||
+          (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail))
+    );
+
+    let createdClientProfile = false;
+    if (linkedClientProfile) {
+      linkedClientProfile.userId = newUser.id;
+      if (!linkedClientProfile.email && cleanEmail) linkedClientProfile.email = cleanEmail;
+      if (!linkedClientProfile.phone && cleanPhone) linkedClientProfile.phone = cleanPhone;
+      const mergedPhones = normalizePhoneList(linkedClientProfile.phone, [
+        ...(linkedClientProfile.phones || []),
+        ...cleanPhones,
+      ]);
+      linkedClientProfile.phones = mergedPhones;
+      if (!linkedClientProfile.phone && mergedPhones[0]) linkedClientProfile.phone = mergedPhones[0];
+      if (!linkedClientProfile.name?.trim()) linkedClientProfile.name = cleanName;
+      if (!linkedClientProfile.studioId && resolvedStudioId) {
+        linkedClientProfile.studioId = resolvedStudioId;
+      }
+    } else {
+      linkedClientProfile = {
+        id: uid('cl'),
+        userId: newUser.id,
+        name: cleanName,
+        gender: 'male',
+        clientStatus: 'active',
+        phone: cleanPhone,
+        phones: cleanPhones,
+        email: cleanEmail,
+        telegram: '',
+        studioId: resolvedStudioId || db.studios[0]?.id || 'st-tverskaya',
+        birthYear: 1990,
+        birthDate: '1990-05-14',
+        goal: 'Оздоровление, вытяжение и улучшение самочувствия',
+        contraindications: 'Уточнить перед первой сессией',
+        anthropometry: [],
+        notes: [],
+        npsScore: 95,
+        totalSessions: 0,
+        lastVisitDate: new Date().toISOString().slice(0, 10),
+      };
+      db.clients.unshift(linkedClientProfile);
+      createdClientProfile = true;
+    }
+
+    saveDb(db);
+    const safeUser = stripPassword(newUser);
+    broadcast('user:updated', { user: safeUser });
+    broadcast(createdClientProfile ? 'client:created' : 'client:updated', linkedClientProfile);
+
+    const token = signToken({
+      userId: newUser.id,
+      role: 'client',
+      tokenVersion: 1,
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    });
+    res.status(201).json({ token, user: safeUser });
+  });
+
   app.get('/api/auth/me', requireAuth(), (req, res) => {
     const user = (req as express.Request & { currentUser: UserAccount }).currentUser;
     res.json({ user });
@@ -937,8 +1195,10 @@ async function startServer() {
     const user = db.users.find((u) => u.id === currentUser.id);
     if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
     const {
+      login,
       name,
       phone,
+      phones,
       email,
       telegramHandle,
       studioId,
@@ -949,8 +1209,10 @@ async function startServer() {
       avatarUrl,
       trainerProfile,
     } = (req.body || {}) as {
+      login?: string;
       name?: string;
       phone?: string;
+      phones?: string[];
       email?: string;
       telegramHandle?: string;
       studioId?: string | null;
@@ -962,6 +1224,23 @@ async function startServer() {
       trainerProfile?: unknown;
     };
 
+    if (typeof login === 'string') {
+      const nextLogin = login.trim();
+      if (nextLogin.length < 2 || /\s/.test(nextLogin)) {
+        return res.status(400).json({
+          error: 'Логин должен содержать минимум 2 символа без пробелов',
+        });
+      }
+      if (
+        db.users.some(
+          (other) => other.id !== user.id && other.login.toLowerCase() === nextLogin.toLowerCase()
+        )
+      ) {
+        return res.status(409).json({ error: 'Такой логин уже занят' });
+      }
+      user.login = nextLogin;
+    }
+
     if (typeof name === 'string') {
       const trimmed = name.trim();
       if (!trimmed) {
@@ -970,7 +1249,15 @@ async function startServer() {
       user.name = trimmed;
       user.avatarInitials = makeAvatarInitials(trimmed);
     }
-    if (typeof phone === 'string') user.phone = phone.trim();
+    if (Array.isArray(phones)) {
+      const pPayload = buildPhonePayload(phones, typeof phone === 'string' ? phone : undefined);
+      user.phone = pPayload.phone;
+      user.phones = pPayload.phones;
+    } else if (typeof phone === 'string') {
+      const pPayload = buildPhonePayload([phone]);
+      user.phone = pPayload.phone;
+      user.phones = pPayload.phones;
+    }
     if (typeof telegramHandle === 'string') user.telegramHandle = telegramHandle.trim();
     if (typeof studioId === 'string' && db.studios.some((s) => s.id === studioId)) {
       user.studioId = studioId;
@@ -1003,6 +1290,7 @@ async function startServer() {
     if (linkedClient) {
       linkedClient.name = user.name;
       linkedClient.phone = user.phone;
+      linkedClient.phones = user.phones ? [...user.phones] : user.phone ? [user.phone] : [];
       linkedClient.email = user.email;
       linkedClient.telegram = user.telegramHandle;
       if (avatarUrl !== undefined) {
@@ -1202,7 +1490,7 @@ async function startServer() {
     const safeUsers = db.users.map(stripPassword);
 
     if (user.role === 'client') {
-      const clientProfile = db.clients.find((c) => c.userId === user.id) || db.clients[0];
+      const clientProfile = resolveClientProfileForUser(db, user);
       const clientId = clientProfile?.id;
       return res.json({
         studios: db.studios,
@@ -1232,6 +1520,9 @@ async function startServer() {
         legalAcceptances: (db.legalAcceptances || []).filter((r) => r.userId === user.id),
         legalDocuments: mergeLegalAgreements(db.legalDocuments),
         legalBundleVersion: db.legalBundleVersion || CURRENT_LEGAL_BUNDLE_VERSION,
+        publicDomainUrl: normalizeDomainOrigin(
+          db.systemSettings?.domainUrl || db.systemSettings?.publicDomainUrl
+        ),
       });
     }
 
@@ -1253,7 +1544,7 @@ async function startServer() {
         .map((u) =>
           u.id === user.id
             ? u
-            : { ...u, phone: '', email: '', telegramHandle: '' }
+            : { ...u, phone: '', phones: [], email: '', telegramHandle: '' }
         );
 
       return res.json({
@@ -1283,6 +1574,9 @@ async function startServer() {
         ),
         reviews: db.reviews || [],
         brandAbout: db.brandAbout || DEFAULT_BRAND_ABOUT,
+        publicDomainUrl: normalizeDomainOrigin(
+          db.systemSettings?.domainUrl || db.systemSettings?.publicDomainUrl
+        ),
         legalAcceptances: (db.legalAcceptances || []).filter((r) => r.userId === user.id),
         legalDocuments: mergeLegalAgreements(db.legalDocuments),
         legalBundleVersion: db.legalBundleVersion || CURRENT_LEGAL_BUNDLE_VERSION,
@@ -1312,6 +1606,9 @@ async function startServer() {
       trainerPosts: db.trainerPosts || [],
       reviews: db.reviews || [],
       brandAbout: db.brandAbout || DEFAULT_BRAND_ABOUT,
+      publicDomainUrl: normalizeDomainOrigin(
+        db.systemSettings?.domainUrl || db.systemSettings?.publicDomainUrl
+      ),
       legalAcceptances:
         user.role === 'owner'
           ? db.legalAcceptances || []
@@ -1347,6 +1644,8 @@ async function startServer() {
       openHours: body.openHours,
       weekdayOpenHours: body.weekdayOpenHours,
       weekendOpenHours: body.weekendOpenHours,
+      weekendMode: body.weekendMode,
+      holidays: body.holidays,
     });
     if (schedule.weekday.end <= schedule.weekday.start) {
       return res.status(400).json({ error: 'В будни время закрытия должно быть позже открытия' });
@@ -1354,19 +1653,33 @@ async function startServer() {
     if (schedule.weekend.end <= schedule.weekend.start) {
       return res.status(400).json({ error: 'В выходные время закрытия должно быть позже открытия' });
     }
-    const formatted = formatStudioOpenHours(schedule.weekday, schedule.weekend);
+    const formatted = formatStudioOpenHours(
+      schedule.weekday,
+      schedule.weekend,
+      schedule.weekendMode
+    );
+    const studioPhonePayload = buildPhonePayload(
+      Array.isArray(body.phones) ? body.phones : body.phone ? [body.phone] : [],
+      body.phone || '+7 495 000-00-00'
+    );
     const studio: Studio = {
       id: uid('st'),
       name: body.name.trim(),
       city: body.city?.trim() || 'Москва',
       address: body.address.trim(),
-      phone: body.phone?.trim() || '+7 (495) 000-00-00',
+      phone: studioPhonePayload.phone || '+7 495 000-00-00',
+      phones:
+        studioPhonePayload.phones.length > 0
+          ? studioPhonePayload.phones
+          : ['+7 495 000-00-00'],
       email: typeof body.email === 'string' ? body.email.trim().slice(0, 120) : '',
       routeHint: typeof body.routeHint === 'string' ? body.routeHint.trim().slice(0, 240) : '',
       socials: sanitizeStudioSocials(body.socials),
       openHours: formatted.openHours,
       weekdayOpenHours: formatted.weekdayOpenHours,
       weekendOpenHours: formatted.weekendOpenHours,
+      weekendMode: formatted.weekendMode,
+      holidays: schedule.holidays,
       framesCount: Math.max(1, Math.min(20, Number(body.framesCount) || 1)),
       active: body.active !== undefined ? Boolean(body.active) : true,
       monthlyTargetRevenue: Math.max(0, Number(body.monthlyTargetRevenue) || 450000),
@@ -1393,13 +1706,15 @@ async function startServer() {
     if (
       typeof body.openHours === 'string' ||
       typeof body.weekdayOpenHours === 'string' ||
-      typeof body.weekendOpenHours === 'string'
+      typeof body.weekendOpenHours === 'string' ||
+      body.weekendMode !== undefined
     ) {
       const base = parseStudioScheduleHours(studio);
       const incoming = parseStudioScheduleHours({
         openHours: body.openHours,
         weekdayOpenHours: body.weekdayOpenHours,
         weekendOpenHours: body.weekendOpenHours,
+        weekendMode: body.weekendMode,
       });
       const weekday =
         typeof body.weekdayOpenHours === 'string' || typeof body.openHours === 'string'
@@ -1409,6 +1724,10 @@ async function startServer() {
         typeof body.weekendOpenHours === 'string' || typeof body.openHours === 'string'
           ? incoming.weekend
           : base.weekend;
+      const nextWeekendMode =
+        body.weekendMode !== undefined
+          ? normalizeWeekendMode(body.weekendMode)
+          : base.weekendMode;
 
       if (weekday.end <= weekday.start) {
         return res.status(400).json({ error: 'В будни время закрытия должно быть позже открытия' });
@@ -1416,15 +1735,30 @@ async function startServer() {
       if (weekend.end <= weekend.start) {
         return res.status(400).json({ error: 'В выходные время закрытия должно быть позже открытия' });
       }
-      const formatted = formatStudioOpenHours(weekday, weekend);
+      const formatted = formatStudioOpenHours(weekday, weekend, nextWeekendMode);
       studio.openHours = formatted.openHours;
       studio.weekdayOpenHours = formatted.weekdayOpenHours;
       studio.weekendOpenHours = formatted.weekendOpenHours;
+      studio.weekendMode = formatted.weekendMode;
+    }
+    if (Array.isArray(body.holidays)) {
+      studio.holidays = sanitizeStudioHolidays(body.holidays);
     }
     if (typeof body.name === 'string') studio.name = body.name.trim();
     if (typeof body.city === 'string') studio.city = body.city.trim() || 'Москва';
     if (typeof body.address === 'string') studio.address = body.address.trim();
-    if (typeof body.phone === 'string') studio.phone = body.phone.trim();
+    if (Array.isArray(body.phones)) {
+      const pPayload = buildPhonePayload(
+        body.phones,
+        typeof body.phone === 'string' ? body.phone : undefined
+      );
+      studio.phone = pPayload.phone;
+      studio.phones = pPayload.phones;
+    } else if (typeof body.phone === 'string') {
+      const pPayload = buildPhonePayload([body.phone]);
+      studio.phone = pPayload.phone;
+      studio.phones = pPayload.phones;
+    }
     if (typeof body.email === 'string') studio.email = body.email.trim().slice(0, 120);
     if (typeof body.routeHint === 'string') {
       studio.routeHint = body.routeHint.trim().slice(0, 240);
@@ -1528,8 +1862,7 @@ async function startServer() {
       if (!trainer) return res.status(404).json({ error: 'Тренер не найден' });
     }
 
-    const clientProfile =
-      db.clients.find((c) => c.userId === currentUser.id) || db.clients[0];
+    const clientProfile = resolveClientProfileForUser(db, currentUser);
     const clientKey = clientProfile?.id || currentUser.id;
     const authorName = clientProfile?.name || currentUser.name;
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -1575,8 +1908,7 @@ async function startServer() {
     if (idx === -1) return res.status(404).json({ error: 'Отзыв не найден' });
     const rev = db.reviews[idx];
     if (currentUser.role === 'client') {
-      const clientProfile =
-        db.clients.find((c) => c.userId === currentUser.id) || db.clients[0];
+      const clientProfile = resolveClientProfileForUser(db, currentUser);
       const clientKey = clientProfile?.id || currentUser.id;
       if (rev.clientId !== clientKey && rev.clientId !== currentUser.id) {
         return res.status(403).json({ error: 'Можно удалять только собственный отзыв' });
@@ -1592,18 +1924,28 @@ async function startServer() {
   app.post('/api/users', requireAuth(['owner', 'admin']), (req, res) => {
     const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
     const db = getDb();
-    const { login, password, name, role, studioId, phone, email, telegramHandle } = req.body as {
+    const { login, password, name, role, studioId, phone, phones, email, telegramHandle } = req.body as {
       login?: string;
       password?: string;
       name?: string;
       role?: UserRole;
       studioId?: string | null;
       phone?: string;
+      phones?: string[];
       email?: string;
       telegramHandle?: string;
     };
     if (!login || !password || !name || !role) {
       return res.status(400).json({ error: 'Заполните логин, пароль, ФИО и роль' });
+    }
+    const cleanLogin = login.trim();
+    if (cleanLogin.length < 2 || /\s/.test(cleanLogin)) {
+      return res.status(400).json({
+        error: 'Логин должен содержать минимум 2 символа без пробелов',
+      });
+    }
+    if (!['owner', 'admin', 'trainer', 'client'].includes(role)) {
+      return res.status(400).json({ error: 'Указана некорректная роль пользователя' });
     }
     if (password.length < 6) {
       return res.status(400).json({ error: 'Пароль должен содержать минимум 6 символов' });
@@ -1611,7 +1953,7 @@ async function startServer() {
     if (currentUser.role === 'admin' && (role === 'owner' || role === 'admin')) {
       return res.status(403).json({ error: 'Администратор может создавать только тренеров и клиентов' });
     }
-    if (db.users.some((u) => u.login.toLowerCase() === login.trim().toLowerCase())) {
+    if (db.users.some((u) => u.login.toLowerCase() === cleanLogin.toLowerCase())) {
       return res.status(409).json({ error: 'Такой логин уже занят' });
     }
     const initials = name
@@ -1622,14 +1964,25 @@ async function startServer() {
       .join('');
     const isStaffRole = role === 'admin' || role === 'trainer' || role === 'owner';
     const ownerApproved = !isStaffRole || currentUser.role === 'owner';
+    const resolvedStudioId =
+      typeof studioId === 'string' && studioId.trim() && db.studios.some((s) => s.id === studioId.trim())
+        ? studioId.trim()
+        : role === 'owner'
+        ? null
+        : db.studios[0]?.id ?? null;
+    const userPhonePayload = buildPhonePayload(
+      Array.isArray(phones) ? phones : phone ? [phone] : [],
+      phone
+    );
     const newUser = {
       id: uid('u'),
-      login: login.trim(),
+      login: cleanLogin,
       passwordHash: bcrypt.hashSync(password, 8),
       name: name.trim(),
       role,
-      studioId: studioId ?? db.studios[0]?.id ?? null,
-      phone: phone?.trim() || '',
+      studioId: resolvedStudioId,
+      phone: userPhonePayload.phone,
+      phones: userPhonePayload.phones,
       email: email?.trim().toLowerCase() || '',
       emailVerified: false,
       employmentStatus: 'working' as const,
@@ -1646,9 +1999,63 @@ async function startServer() {
       active: true,
     };
     db.users.push(newUser);
+
+    let linkedClientProfile: ClientProfile | undefined;
+    let createdClientProfile = false;
+    if (role === 'client') {
+      const cleanEmail = newUser.email;
+      const cleanPhoneDigits = normalizePhoneDigitsForMatch(newUser.phone);
+      linkedClientProfile = db.clients.find(
+        (c) =>
+          !c.userId &&
+          ((cleanEmail && c.email?.toLowerCase() === cleanEmail) ||
+            (cleanPhoneDigits.length >= 7 &&
+              normalizePhoneList(c.phone, c.phones).some(
+                (p) => normalizePhoneDigitsForMatch(p) === cleanPhoneDigits
+              )))
+      );
+      if (linkedClientProfile) {
+        linkedClientProfile.userId = newUser.id;
+        if (!linkedClientProfile.email && cleanEmail) linkedClientProfile.email = cleanEmail;
+        const mergedPhones = normalizePhoneList(linkedClientProfile.phone, [
+          ...(linkedClientProfile.phones || []),
+          ...userPhonePayload.phones,
+        ]);
+        linkedClientProfile.phones = mergedPhones;
+        if (!linkedClientProfile.phone && mergedPhones[0]) linkedClientProfile.phone = mergedPhones[0];
+      } else {
+        linkedClientProfile = {
+          id: uid('cl'),
+          userId: newUser.id,
+          name: newUser.name,
+          gender: 'male',
+          clientStatus: 'active',
+          phone: newUser.phone,
+          phones: [...userPhonePayload.phones],
+          email: newUser.email,
+          telegram: newUser.telegramHandle,
+          studioId: resolvedStudioId || db.studios[0]?.id || 'st-tverskaya',
+          birthYear: 1990,
+          birthDate: '1990-05-14',
+          goal: 'Общее вытяжение и декомпрессия',
+          contraindications: 'Нет данных',
+          anthropometry: [],
+          notes: [],
+          npsScore: 95,
+          totalSessions: 0,
+          lastVisitDate: new Date().toISOString().slice(0, 10),
+        };
+        db.clients.unshift(linkedClientProfile);
+        createdClientProfile = true;
+      }
+    }
+
     saveDb(db);
     const safeUser = stripPassword(newUser);
     broadcast('user:updated', { user: safeUser });
+    if (linkedClientProfile) {
+      broadcast(createdClientProfile ? 'client:created' : 'client:updated', linkedClientProfile);
+    }
     res.json(safeUser);
   });
 
@@ -1663,6 +2070,7 @@ async function startServer() {
     }
 
     const {
+      login,
       password,
       role,
       employmentStatus,
@@ -1671,10 +2079,12 @@ async function startServer() {
       email,
       name,
       phone,
+      phones,
       studioId,
       telegramHandle,
       trainerProfile,
     } = req.body as {
+      login?: string;
       password?: string;
       role?: UserRole;
       employmentStatus?: 'working' | 'fired';
@@ -1683,13 +2093,22 @@ async function startServer() {
       email?: string;
       name?: string;
       phone?: string;
+      phones?: string[];
       studioId?: string | null;
       telegramHandle?: string;
       trainerProfile?: unknown;
     };
 
+    if (role && !['owner', 'admin', 'trainer', 'client'].includes(role)) {
+      return res.status(400).json({ error: 'Указана некорректная роль пользователя' });
+    }
+
     if (role && currentUser.role === 'admin' && (role === 'owner' || role === 'admin')) {
       return res.status(403).json({ error: 'Администратор не может назначать роль администратора или владельца' });
+    }
+
+    if (user.id === currentUser.id && role && role !== user.role) {
+      return res.status(400).json({ error: 'Нельзя изменить собственную роль' });
     }
 
     if (typeof ownerApproved === 'boolean' && currentUser.role !== 'owner') {
@@ -1700,14 +2119,49 @@ async function startServer() {
       return res.status(400).json({ error: 'Нельзя уволить или заблокировать собственный аккаунт' });
     }
 
+    if (typeof login === 'string') {
+      const nextLogin = login.trim();
+      if (nextLogin.length < 2 || /\s/.test(nextLogin)) {
+        return res.status(400).json({
+          error: 'Логин должен содержать минимум 2 символа без пробелов',
+        });
+      }
+      if (
+        db.users.some(
+          (other) => other.id !== user.id && other.login.toLowerCase() === nextLogin.toLowerCase()
+        )
+      ) {
+        return res.status(409).json({ error: 'Такой логин уже занят' });
+      }
+      user.login = nextLogin;
+    }
+
     if (typeof name === 'string' && name.trim()) {
       user.name = name.trim();
       user.avatarInitials = makeAvatarInitials(user.name);
     }
-    if (typeof phone === 'string') user.phone = phone.trim();
+    if (Array.isArray(phones)) {
+      const pPayload = buildPhonePayload(phones, typeof phone === 'string' ? phone : undefined);
+      user.phone = pPayload.phone;
+      user.phones = pPayload.phones;
+    } else if (typeof phone === 'string') {
+      const pPayload = buildPhonePayload([phone]);
+      user.phone = pPayload.phone;
+      user.phones = pPayload.phones;
+    }
     if (typeof telegramHandle === 'string') user.telegramHandle = telegramHandle.trim();
-    if (studioId !== undefined) user.studioId = studioId;
-    if (role && currentUser.role === 'owner') user.role = role;
+    if (studioId !== undefined) {
+      user.studioId =
+        typeof studioId === 'string' && studioId.trim() && db.studios.some((s) => s.id === studioId.trim())
+          ? studioId.trim()
+          : null;
+    }
+    if (role && currentUser.role === 'owner') {
+      user.role = role;
+      if (role === 'owner' && ownerApproved !== false) {
+        user.ownerApproved = true;
+      }
+    }
     if (trainerProfile !== undefined) {
       user.trainerProfile = sanitizeTrainerProfile(trainerProfile);
     }
@@ -1766,6 +2220,7 @@ async function startServer() {
     if (linkedClient) {
       linkedClient.name = user.name;
       linkedClient.phone = user.phone;
+      linkedClient.phones = user.phones ? [...user.phones] : user.phone ? [user.phone] : [];
       linkedClient.email = user.email;
       linkedClient.telegram = user.telegramHandle;
       if (user.studioId && db.studios.some((s) => s.id === user.studioId)) {
@@ -1854,27 +2309,56 @@ async function startServer() {
     });
   });
 
-  // Trainer Schedules (Real-time!)
+  // Trainer Schedules (Real-time! Weekly template + Monthly / Multi-month overrides)
   app.post('/api/schedules', requireAuth(['owner', 'admin']), (req, res) => {
     const db = getDb();
     const body = req.body as Partial<TrainerSchedule>;
-    const startTime = body.startTime || '09:00';
-    const endTime = body.endTime || '18:00';
+    const specificDate =
+      typeof body.specificDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.specificDate.trim())
+        ? body.specificDate.trim()
+        : undefined;
+    const isDayOff = Boolean(specificDate && body.isDayOff);
+    const startTime = isDayOff ? '00:00' : body.startTime || '09:00';
+    const endTime = isDayOff ? '00:00' : body.endTime || '18:00';
     if (!body.trainerId) {
       return res.status(400).json({ error: 'Выберите тренера для смены' });
     }
-    if (endTime <= startTime) {
+    if (!isDayOff && endTime <= startTime) {
       return res.status(400).json({ error: 'Время окончания смены должно быть позже начала' });
     }
-    const day = Math.max(0, Math.min(6, Math.round(Number(body.dayOfWeek ?? 0))));
+    const computedDay = specificDate
+      ? getMonDayOfWeek(specificDate)
+      : Math.max(0, Math.min(6, Math.round(Number(body.dayOfWeek ?? 0))));
+    const targetStudioId = body.studioId || db.studios[0]?.id || '';
+
+    // If creating a date-specific record when that trainer already has one on that exact date, replace cleanly
+    if (specificDate) {
+      const existing = db.schedules.find(
+        (s) => s.trainerId === body.trainerId && s.specificDate === specificDate
+      );
+      if (existing) {
+        existing.studioId = targetStudioId;
+        existing.dayOfWeek = computedDay;
+        existing.isDayOff = isDayOff;
+        existing.startTime = startTime;
+        existing.endTime = endTime;
+        existing.active = isDayOff ? false : body.active !== false;
+        saveDb(db);
+        broadcast('schedule:updated', existing);
+        return res.json(existing);
+      }
+    }
+
     const sch: TrainerSchedule = {
       id: uid('sch'),
       trainerId: body.trainerId,
-      studioId: body.studioId || db.studios[0].id,
-      dayOfWeek: Number.isFinite(day) ? day : 0,
+      studioId: targetStudioId,
+      dayOfWeek: Number.isFinite(computedDay) ? computedDay : 0,
+      ...(specificDate ? { specificDate } : {}),
+      ...(isDayOff ? { isDayOff: true } : {}),
       startTime,
       endTime,
-      active: body.active !== false,
+      active: isDayOff ? false : body.active !== false,
     };
     db.schedules.push(sch);
     saveDb(db);
@@ -1882,26 +2366,253 @@ async function startServer() {
     res.json(sch);
   });
 
+  app.post('/api/schedules/generate', requireAuth(['owner', 'admin']), (req, res) => {
+    const db = getDb();
+    const body = req.body as {
+      trainerIds?: string[];
+      studioId?: string;
+      startDate?: string;
+      monthsCount?: number;
+      pattern?: TrainerSchedulePattern;
+      customDays?: number[];
+      startTime?: string;
+      endTime?: string;
+      respectStudioSchedule?: boolean;
+      markDaysOff?: boolean;
+      overwriteExisting?: boolean;
+    };
+
+    const trainerIds = Array.isArray(body.trainerIds)
+      ? body.trainerIds.filter((id) => db.users.some((u) => u.id === id && u.role === 'trainer'))
+      : [];
+    if (trainerIds.length === 0) {
+      return res.status(400).json({ error: 'Выберите хотя бы одного тренера для формирования графика' });
+    }
+
+    const studio = db.studios.find((s) => s.id === body.studioId) || db.studios[0];
+    if (!studio) {
+      return res.status(400).json({ error: 'Студия не найдена' });
+    }
+
+    const startDate =
+      typeof body.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate.trim())
+        ? body.startDate.trim()
+        : new Date().toISOString().slice(0, 10);
+    const monthsCount = Math.max(1, Math.min(12, Math.round(Number(body.monthsCount) || 1)));
+    const pattern: TrainerSchedulePattern =
+      body.pattern === '2_2' ||
+      body.pattern === '5_2' ||
+      body.pattern === '3_1' ||
+      body.pattern === 'custom_days'
+        ? body.pattern
+        : 'weekly_template';
+    const startTime = typeof body.startTime === 'string' && /^\d{2}:\d{2}$/.test(body.startTime)
+      ? body.startTime
+      : '09:00';
+    const endTime = typeof body.endTime === 'string' && /^\d{2}:\d{2}$/.test(body.endTime)
+      ? body.endTime
+      : '19:00';
+    if (pattern !== 'weekly_template' && endTime <= startTime) {
+      return res.status(400).json({ error: 'Время окончания смены должно быть позже начала' });
+    }
+
+    const customDays = new Set<number>(
+      Array.isArray(body.customDays)
+        ? body.customDays.map((n) => Math.max(0, Math.min(6, Math.round(Number(n)))))
+        : [0, 1, 2, 3, 4]
+    );
+    const respectStudioSchedule = body.respectStudioSchedule !== false;
+    const markDaysOff = body.markDaysOff !== false;
+    const overwriteExisting = body.overwriteExisting !== false;
+
+    const dates = buildMultiMonthDateRange(startDate, monthsCount);
+    const dateSet = new Set(dates);
+    const trainerSet = new Set(trainerIds);
+
+    const existingPreserved = new Set<string>();
+    if (overwriteExisting) {
+      db.schedules = db.schedules.filter(
+        (s) => !(s.specificDate && dateSet.has(s.specificDate) && trainerSet.has(s.trainerId))
+      );
+    } else {
+      db.schedules.forEach((s) => {
+        if (s.specificDate && dateSet.has(s.specificDate) && trainerSet.has(s.trainerId)) {
+          existingPreserved.add(`${s.trainerId}|${s.specificDate}`);
+        }
+      });
+    }
+
+    let createdWorking = 0;
+    let createdDaysOff = 0;
+
+    trainerIds.forEach((trainerId, trainerOffset) => {
+      const weeklyTemplates = db.schedules.filter(
+        (s) => !s.specificDate && s.trainerId === trainerId && s.active !== false
+      );
+
+      dates.forEach((dateIso, dayIndex) => {
+        if (!overwriteExisting && existingPreserved.has(`${trainerId}|${dateIso}`)) {
+          return;
+        }
+        const dayIdx = getMonDayOfWeek(dateIso);
+        let isWorking = false;
+        let shiftStart = startTime;
+        let shiftEnd = endTime;
+        let shiftStudioId = studio.id;
+
+        if (pattern === 'weekly_template') {
+          const tpl =
+            weeklyTemplates.find((t) => t.dayOfWeek === dayIdx && t.studioId === studio.id) ||
+            weeklyTemplates.find((t) => t.dayOfWeek === dayIdx);
+          if (tpl) {
+            isWorking = true;
+            shiftStart = tpl.startTime;
+            shiftEnd = tpl.endTime;
+            shiftStudioId = tpl.studioId;
+          }
+        } else if (pattern === '2_2') {
+          const phase = (dayIndex + (trainerIds.length > 1 ? (trainerOffset % 2) * 2 : 0)) % 4;
+          isWorking = phase < 2;
+        } else if (pattern === '3_1') {
+          const phase = (dayIndex + (trainerIds.length > 1 ? trainerOffset : 0)) % 4;
+          isWorking = phase < 3;
+        } else if (pattern === '5_2') {
+          isWorking = dayIdx <= 4;
+        } else if (pattern === 'custom_days') {
+          isWorking = customDays.has(dayIdx);
+        }
+
+        const shiftStudio = db.studios.find((s) => s.id === shiftStudioId) || studio;
+        if (respectStudioSchedule && isWorking) {
+          const dayInfo = getStudioDaySchedule(shiftStudio, dateIso);
+          if (!dayInfo.isOpen) {
+            isWorking = false;
+          } else if (dayInfo.dayType === 'holiday_custom' || dayInfo.dayType === 'weekend') {
+            if (shiftStart < dayInfo.start) shiftStart = dayInfo.start;
+            if (shiftEnd > dayInfo.end) shiftEnd = dayInfo.end;
+            if (shiftEnd <= shiftStart) {
+              shiftStart = dayInfo.start;
+              shiftEnd = dayInfo.end;
+            }
+          }
+        }
+
+        if (isWorking) {
+          db.schedules.push({
+            id: uid('sch'),
+            trainerId,
+            studioId: shiftStudioId,
+            dayOfWeek: dayIdx,
+            specificDate: dateIso,
+            startTime: shiftStart,
+            endTime: shiftEnd,
+            active: true,
+          });
+          createdWorking += 1;
+        } else if (markDaysOff) {
+          db.schedules.push({
+            id: uid('sch'),
+            trainerId,
+            studioId: shiftStudioId,
+            dayOfWeek: dayIdx,
+            specificDate: dateIso,
+            isDayOff: true,
+            startTime: '00:00',
+            endTime: '00:00',
+            active: false,
+          });
+          createdDaysOff += 1;
+        }
+      });
+    });
+
+    saveDb(db);
+    broadcast('schedules:batch-updated', { schedules: db.schedules });
+    res.json({
+      ok: true,
+      createdWorking,
+      createdDaysOff,
+      datesCount: dates.length,
+      schedules: db.schedules,
+    });
+  });
+
+  app.post('/api/schedules/clear-range', requireAuth(['owner', 'admin']), (req, res) => {
+    const db = getDb();
+    const body = req.body as {
+      trainerId?: string;
+      studioId?: string;
+      startDate?: string;
+      endDate?: string;
+    };
+    const startDate =
+      typeof body.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)
+        ? body.startDate
+        : '0000-01-01';
+    const endDate =
+      typeof body.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.endDate)
+        ? body.endDate
+        : '9999-12-31';
+
+    const beforeCount = db.schedules.length;
+    db.schedules = db.schedules.filter((s) => {
+      if (!s.specificDate) return true;
+      if (s.specificDate < startDate || s.specificDate > endDate) return true;
+      if (body.trainerId && body.trainerId !== 'all' && s.trainerId !== body.trainerId) return true;
+      if (body.studioId && body.studioId !== 'all' && s.studioId !== body.studioId) return true;
+      return false;
+    });
+    const removedCount = beforeCount - db.schedules.length;
+    saveDb(db);
+    broadcast('schedules:batch-updated', { schedules: db.schedules });
+    res.json({ ok: true, removedCount, schedules: db.schedules });
+  });
+
   app.patch('/api/schedules/:id', requireAuth(['owner', 'admin']), (req, res) => {
     const db = getDb();
     const sch = db.schedules.find((s) => s.id === req.params.id);
     if (!sch) return res.status(404).json({ error: 'Смена в графике не найдена' });
 
-    const body = req.body as Partial<TrainerSchedule>;
-    const nextStart = typeof body.startTime === 'string' && body.startTime ? body.startTime : sch.startTime;
-    const nextEnd = typeof body.endTime === 'string' && body.endTime ? body.endTime : sch.endTime;
-    if (nextEnd <= nextStart) {
+    const body = req.body as Partial<TrainerSchedule> & { specificDate?: string | null };
+    const nextIsDayOff = typeof body.isDayOff === 'boolean' ? body.isDayOff : Boolean(sch.isDayOff);
+    const nextStart = nextIsDayOff
+      ? '00:00'
+      : typeof body.startTime === 'string' && body.startTime
+      ? body.startTime
+      : sch.startTime;
+    const nextEnd = nextIsDayOff
+      ? '00:00'
+      : typeof body.endTime === 'string' && body.endTime
+      ? body.endTime
+      : sch.endTime;
+    if (!nextIsDayOff && nextEnd <= nextStart) {
       return res.status(400).json({ error: 'Время окончания смены должно быть позже начала' });
     }
 
     if (typeof body.trainerId === 'string' && body.trainerId) sch.trainerId = body.trainerId;
     if (typeof body.studioId === 'string' && body.studioId) sch.studioId = body.studioId;
-    if (typeof body.dayOfWeek === 'number' && Number.isFinite(body.dayOfWeek)) {
+
+    if (body.specificDate === null || body.specificDate === '') {
+      delete sch.specificDate;
+      delete sch.isDayOff;
+    } else if (typeof body.specificDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.specificDate.trim())) {
+      sch.specificDate = body.specificDate.trim();
+      sch.dayOfWeek = getMonDayOfWeek(sch.specificDate);
+    }
+
+    if (typeof body.dayOfWeek === 'number' && Number.isFinite(body.dayOfWeek) && !sch.specificDate) {
       sch.dayOfWeek = Math.max(0, Math.min(6, Math.round(body.dayOfWeek)));
+    }
+    if (nextIsDayOff) {
+      sch.isDayOff = true;
+      sch.active = false;
+    } else {
+      delete sch.isDayOff;
+      if (typeof body.active === 'boolean') sch.active = body.active;
+      else if (typeof body.isDayOff === 'boolean' && !body.isDayOff) sch.active = true;
     }
     sch.startTime = nextStart;
     sch.endTime = nextEnd;
-    if (typeof body.active === 'boolean') sch.active = body.active;
 
     saveDb(db);
     broadcast('schedule:updated', sch);
@@ -1974,18 +2685,37 @@ async function startServer() {
   app.post('/api/promos', requireAuth(['owner', 'admin']), (req, res) => {
     const db = getDb();
     const body = req.body as Partial<PromoCode>;
+    const cleanCode = (body.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').trim();
+    if (cleanCode.length < 2) {
+      return res.status(400).json({ error: 'Укажите промокод (минимум 2 латинских символа или цифры)' });
+    }
+    if (db.promos.some((p) => p.code.toUpperCase() === cleanCode)) {
+      return res.status(409).json({ error: `Промокод «${cleanCode}» уже существует` });
+    }
+    const discountPercent = Math.max(1, Math.min(99, Math.round(Number(body.discountPercent) || 10)));
+    const studioId =
+      typeof body.studioId === 'string' &&
+      body.studioId !== 'all' &&
+      db.studios.some((s) => s.id === body.studioId)
+        ? body.studioId
+        : 'all';
+    const validUntil =
+      typeof body.validUntil === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.validUntil)
+        ? body.validUntil
+        : new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const promo: PromoCode = {
       id: uid('pr'),
-      code: (body.code || 'PROMO10').toUpperCase().trim(),
-      title: body.title || 'Специальное предложение',
-      discountPercent: Number(body.discountPercent) || 10,
-      validUntil: body.validUntil || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-      studioId: body.studioId || 'all',
-      active: true,
+      code: cleanCode,
+      title: (body.title || '').trim() || `Скидка ${discountPercent}% по промокоду ${cleanCode}`,
+      discountPercent,
+      validUntil,
+      studioId,
+      active: body.active !== false,
       usageCount: 0,
     };
-    db.promos.push(promo);
+    db.promos.unshift(promo);
     saveDb(db);
+    broadcast('promo:updated', promo);
     res.json(promo);
   });
 
@@ -1993,9 +2723,44 @@ async function startServer() {
     const db = getDb();
     const promo = db.promos.find((p) => p.id === req.params.id);
     if (!promo) return res.status(404).json({ error: 'Акция не найдена' });
-    Object.assign(promo, req.body);
+    const body = (req.body || {}) as Partial<PromoCode>;
+    if (typeof body.code === 'string') {
+      const nextCode = body.code.toUpperCase().replace(/[^A-Z0-9_-]/g, '').trim();
+      if (nextCode.length < 2) {
+        return res.status(400).json({ error: 'Некорректный промокод' });
+      }
+      if (db.promos.some((p) => p.id !== promo.id && p.code.toUpperCase() === nextCode)) {
+        return res.status(409).json({ error: `Промокод «${nextCode}» уже существует` });
+      }
+      promo.code = nextCode;
+    }
+    if (typeof body.title === 'string' && body.title.trim()) promo.title = body.title.trim();
+    if (body.discountPercent !== undefined) {
+      promo.discountPercent = Math.max(1, Math.min(99, Math.round(Number(body.discountPercent) || 10)));
+    }
+    if (typeof body.validUntil === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.validUntil)) {
+      promo.validUntil = body.validUntil;
+    }
+    if (typeof body.studioId === 'string') {
+      promo.studioId =
+        body.studioId !== 'all' && db.studios.some((s) => s.id === body.studioId)
+          ? body.studioId
+          : 'all';
+    }
+    if (typeof body.active === 'boolean') promo.active = body.active;
     saveDb(db);
+    broadcast('promo:updated', promo);
     res.json(promo);
+  });
+
+  app.delete('/api/promos/:id', requireAuth(['owner', 'admin']), (req, res) => {
+    const db = getDb();
+    const promo = db.promos.find((p) => p.id === req.params.id);
+    if (!promo) return res.status(404).json({ error: 'Промокод не найден' });
+    db.promos = db.promos.filter((p) => p.id !== promo.id);
+    saveDb(db);
+    broadcast('promo:deleted', { id: promo.id });
+    res.json({ ok: true, id: promo.id });
   });
 
   // Subscription & Certificate Plans (Catalog CRUD + Archive + Delete)
@@ -2080,9 +2845,9 @@ async function startServer() {
 
     const client =
       currentUser.role === 'client'
-        ? db.clients.find((c) => c.userId === currentUser.id) || db.clients[0]
+        ? resolveClientProfileForUser(db, currentUser)
         : (body.clientId ? db.clients.find((c) => c.id === body.clientId) : undefined) ||
-          db.clients.find((c) => c.userId === currentUser.id) ||
+          resolveClientProfileForUser(db, currentUser) ||
           db.clients[0];
 
     if (!client) {
@@ -2194,7 +2959,7 @@ async function startServer() {
       messagePreview: `${client.name} отправил(а) запрос: «${plan.name}» (${sub.code}), ${sub.totalSessions} зан., ${finalPriceRub.toLocaleString('ru-RU')} ₽. Требуется активация администратором или владельцем.${
         requestNote ? ` Комментарий: ${requestNote}` : ''
       }`,
-      cabinetLink: `/?cabinet=client&clientId=${client.id}`,
+      cabinetLink: buildServerCabinetUrl(db, client.id, req),
       status: 'delivered',
       sentAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
     };
@@ -2276,7 +3041,7 @@ async function startServer() {
       messagePreview: `Ваш ${
         sub.type === 'certificate' ? 'подарочный сертификат' : 'абонемент'
       } «${sub.planName}» (${sub.code}) активирован (${currentUser.name}). Доступно тренировок: ${sub.remainingSessions}, действует до ${sub.expiresAt}.`,
-      cabinetLink: `/?cabinet=client&clientId=${sub.clientId}`,
+      cabinetLink: buildServerCabinetUrl(db, sub.clientId, req),
       status: 'delivered',
       sentAt: nowStr,
     };
@@ -2517,7 +3282,10 @@ async function startServer() {
     const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
     const db = getDb();
     const body = req.body as Partial<Booking>;
-    const client = db.clients.find((c) => c.id === body.clientId) || db.clients[0];
+    const client =
+      currentUser.role === 'client'
+        ? resolveClientProfileForUser(db, currentUser)
+        : db.clients.find((c) => c.id === body.clientId) || db.clients[0];
     const trainer = db.users.find((u) => u.id === body.trainerId) || db.users.find((u) => u.role === 'trainer');
     const service = db.services.find((s) => s.id === body.serviceId) || db.services[0];
     if (!client || !trainer || !service) {
@@ -2528,8 +3296,14 @@ async function startServer() {
     const bookingDate = body.date || new Date().toISOString().slice(0, 10);
     const bookingTime = body.time || '12:00';
     if (studio && !isTimeWithinOpenHours(bookingTime, studio, bookingDate)) {
+      const daySchedule = getStudioDaySchedule(studio, bookingDate);
+      if (!daySchedule.isOpen) {
+        return res.status(400).json({
+          error: `На ${bookingDate} приём в студии закрыт (${daySchedule.label})`,
+        });
+      }
       const range = getStudioHoursForDate(studio, bookingDate);
-      const dayTypeLabel = isWeekendDate(bookingDate) ? 'выходные' : 'будни';
+      const dayTypeLabel = daySchedule.label || (isWeekendDate(bookingDate) ? 'выходные' : 'будни');
       return res.status(400).json({
         error: `Время записи (${bookingTime}) выходит за часы приёма студии (${dayTypeLabel}: ${range.start} – ${range.end})`,
       });
@@ -2601,8 +3375,14 @@ async function startServer() {
     ) {
       const studio = db.studios.find((s) => s.id === nextStudioId);
       if (studio && !isTimeWithinOpenHours(nextTime, studio, nextDate)) {
+        const daySchedule = getStudioDaySchedule(studio, nextDate);
+        if (!daySchedule.isOpen) {
+          return res.status(400).json({
+            error: `На ${nextDate} приём в студии закрыт (${daySchedule.label})`,
+          });
+        }
         const range = getStudioHoursForDate(studio, nextDate);
-        const dayTypeLabel = isWeekendDate(nextDate) ? 'выходные' : 'будни';
+        const dayTypeLabel = daySchedule.label || (isWeekendDate(nextDate) ? 'выходные' : 'будни');
         return res.status(400).json({
           error: `Время записи (${nextTime}) выходит за часы приёма студии (${dayTypeLabel}: ${range.start} – ${range.end})`,
         });
@@ -3234,6 +4014,441 @@ async function startServer() {
     res.json({ ok: true, id: post.id });
   });
 
+  // Clients Export / Import (Owner only: Excel .xlsx / .xls & CSV)
+  function parseSpreadsheetBirthDate(raw: unknown): { birthDate: string; birthYear: number } {
+    if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+      const y = raw.getFullYear();
+      const m = String(raw.getMonth() + 1).padStart(2, '0');
+      const d = String(raw.getDate()).padStart(2, '0');
+      if (y >= 1900 && y <= new Date().getFullYear()) {
+        return { birthDate: `${y}-${m}-${d}`, birthYear: y };
+      }
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      if (raw >= 1900 && raw <= new Date().getFullYear()) {
+        const y = Math.round(raw);
+        return { birthDate: `${y}-05-14`, birthYear: y };
+      }
+      if (raw > 1000 && raw < 80000) {
+        const parsed = XLSX.SSF.parse_date_code(raw);
+        if (parsed && parsed.y >= 1900 && parsed.y <= new Date().getFullYear()) {
+          const m = String(parsed.m).padStart(2, '0');
+          const d = String(parsed.d).padStart(2, '0');
+          return { birthDate: `${parsed.y}-${m}-${d}`, birthYear: parsed.y };
+        }
+      }
+    }
+    const s = String(raw || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      return { birthDate: s, birthYear: Number(s.slice(0, 4)) || 1990 };
+    }
+    const dotMatch = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (dotMatch) {
+      const d = dotMatch[1].padStart(2, '0');
+      const m = dotMatch[2].padStart(2, '0');
+      const y = Number(dotMatch[3]);
+      if (y >= 1900 && y <= new Date().getFullYear()) {
+        return { birthDate: `${y}-${m}-${d}`, birthYear: y };
+      }
+    }
+    const yearMatch = s.match(/^(\d{4})$/);
+    if (yearMatch) {
+      const y = Number(yearMatch[1]);
+      if (y >= 1900 && y <= new Date().getFullYear()) {
+        return { birthDate: `${y}-05-14`, birthYear: y };
+      }
+    }
+    return { birthDate: '1990-05-14', birthYear: 1990 };
+  }
+
+  function decodeCsvBuffer(buf: Buffer): string {
+    let text = buf.toString('utf8');
+    if (text.includes('\uFFFD')) {
+      try {
+        text = new TextDecoder('windows-1251').decode(buf);
+      } catch {
+        // keep utf8 fallback
+      }
+    }
+    return text.replace(/^\uFEFF/, '');
+  }
+
+  function normalizePhoneDigits(phone: string): string {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length >= 10) return digits.slice(-10);
+    return digits;
+  }
+
+  app.get('/api/clients/export', requireAuth(['owner']), (req, res) => {
+    const db = getDb();
+    const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
+    const studioId = typeof req.query.studioId === 'string' ? req.query.studioId : 'all';
+    const isTemplate = req.query.template === '1';
+
+    const defaultStudio = db.studios[0];
+    const sampleTrainer = db.users.find((u) => u.role === 'trainer' && u.active);
+
+    const rows = isTemplate
+      ? [
+          {
+            ID: '',
+            ФИО: 'Иванов Пётр Сергеевич',
+            Телефон: '+7 (916) 555-12-34',
+            'E-mail': 'ivanov@example.ru',
+            Telegram: '@ivanov_p',
+            Пол: 'Мужской',
+            'Дата рождения': '1988-04-12',
+            Студия: defaultStudio?.name || 'ЭТАЛОН ПРАВИЛО',
+            'Ведущий тренер': sampleTrainer?.name || '',
+            Статус: 'Активный',
+            'Цель тренировок': 'Декомпрессия позвоночника и осанка',
+            Ограничения: 'Нет данных',
+            'Всего сессий': 0,
+            'Последний визит': new Date().toISOString().slice(0, 10),
+            'Последний вес (кг)': '',
+            'Последний рост (см)': '',
+          },
+        ]
+      : db.clients
+          .filter((cl) => studioId === 'all' || !studioId || cl.studioId === studioId)
+          .map((cl) => {
+            const st = db.studios.find((s) => s.id === cl.studioId);
+            const latest = cl.anthropometry?.[cl.anthropometry.length - 1];
+            const lastHeight = latest?.heightAfterCm ?? latest?.heightBeforeCm ?? latest?.heightCm;
+            return {
+              ID: cl.id,
+              ФИО: cl.name,
+              Телефон: cl.phone || '',
+              'E-mail': cl.email || '',
+              Telegram: cl.telegram || '',
+              Пол: cl.gender === 'female' ? 'Женский' : 'Мужской',
+              'Дата рождения': cl.birthDate || `${cl.birthYear || 1990}-05-14`,
+              Студия: st?.name || '',
+              'Ведущий тренер': cl.assignedTrainerName || '',
+              Статус: cl.clientStatus === 'inactive' ? 'Не ходит' : 'Активный',
+              'Цель тренировок': cl.goal || '',
+              Ограничения: cl.contraindications || '',
+              'Всего сессий': cl.totalSessions ?? 0,
+              'Последний визит': cl.lastVisitDate || '',
+              'Последний вес (кг)': latest?.weightKg ?? '',
+              'Последний рост (см)': lastHeight && lastHeight > 0 ? lastHeight : '',
+            };
+          });
+
+    const worksheet = XLSX.utils.json_to_sheet(rows);
+    worksheet['!cols'] = [
+      { wch: 16 },
+      { wch: 28 },
+      { wch: 18 },
+      { wch: 24 },
+      { wch: 16 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 24 },
+      { wch: 22 },
+      { wch: 12 },
+      { wch: 30 },
+      { wch: 26 },
+      { wch: 13 },
+      { wch: 15 },
+      { wch: 18 },
+      { wch: 18 },
+    ];
+
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const filePrefix = isTemplate ? 'etalon-pravilo-clients-template' : `etalon-pravilo-clients-${dateSlug}`;
+
+    if (format === 'csv') {
+      const csvBody = XLSX.utils.sheet_to_csv(worksheet, { FS: ';' });
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}.csv"`);
+      return res.send(`\uFEFF${csvBody}`);
+    }
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Клиенты');
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}.xlsx"`);
+    res.send(buffer);
+  });
+
+  app.post('/api/clients/import', requireAuth(['owner']), (req, res) => {
+    const db = getDb();
+    const { fileName, fileBase64, duplicateMode, defaultStudioId } = (req.body || {}) as {
+      fileName?: string;
+      fileBase64?: string;
+      duplicateMode?: 'skip' | 'update' | 'create';
+      defaultStudioId?: string;
+    };
+
+    if (!fileName || !fileBase64) {
+      return res.status(400).json({ error: 'Передайте файл Excel (.xlsx, .xls) или CSV (.csv)' });
+    }
+    const ext = path.extname(fileName.trim()).toLowerCase();
+    if (!['.xlsx', '.xls', '.csv'].includes(ext)) {
+      return res.status(400).json({ error: 'Поддерживаются только файлы .xlsx, .xls и .csv' });
+    }
+
+    let rawBuffer: Buffer;
+    try {
+      const cleanBase64 = fileBase64.includes(',') ? fileBase64.split(',').pop() || '' : fileBase64;
+      rawBuffer = Buffer.from(cleanBase64, 'base64');
+      if (!rawBuffer.length) throw new Error('Empty file');
+    } catch {
+      return res.status(400).json({ error: 'Не удалось прочитать содержимое файла' });
+    }
+
+    let workbook: XLSX.WorkBook;
+    try {
+      if (ext === '.csv') {
+        const csvText = decodeCsvBuffer(rawBuffer);
+        workbook = XLSX.read(csvText, { type: 'string', raw: false });
+      } else {
+        workbook = XLSX.read(rawBuffer, { type: 'buffer', cellDates: true });
+      }
+    } catch {
+      return res.status(400).json({ error: 'Повреждённый или некорректный файл Excel/CSV' });
+    }
+
+    const firstSheetName = workbook.SheetNames[0];
+    if (!firstSheetName) {
+      return res.status(400).json({ error: 'В файле не найдено листов с данными' });
+    }
+    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets[firstSheetName],
+      { defval: '' }
+    );
+    if (!rawRows.length) {
+      return res.status(400).json({ error: 'Файл не содержит строк с клиентами' });
+    }
+    if (rawRows.length > 10000) {
+      return res.status(400).json({ error: 'Максимум 10 000 записей за один импорт' });
+    }
+
+    const mode: 'skip' | 'update' | 'create' =
+      duplicateMode === 'update' || duplicateMode === 'create' ? duplicateMode : 'skip';
+    const fallbackStudio =
+      (defaultStudioId && db.studios.find((s) => s.id === defaultStudioId)) || db.studios[0];
+
+    const pickField = (row: Map<string, unknown>, aliases: string[]): unknown => {
+      for (const alias of aliases) {
+        if (row.has(alias)) {
+          const val = row.get(alias);
+          if (val !== undefined && val !== null && String(val).trim() !== '') return val;
+        }
+      }
+      return '';
+    };
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const errors: string[] = [];
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    rawRows.forEach((origRow, idx) => {
+      const rowNum = idx + 2;
+      const normMap = new Map<string, unknown>();
+      for (const [k, v] of Object.entries(origRow)) {
+        normMap.set(k.trim().toLowerCase(), v);
+      }
+
+      const nameVal = String(
+        pickField(normMap, ['фио', 'фио клиента', 'имя', 'клиент', 'name', 'full name', 'fullname'])
+      ).trim();
+      if (!nameVal) {
+        errors.push(`Строка ${rowNum}: пропущена (не заполнено ФИО)`);
+        skippedCount += 1;
+        return;
+      }
+
+      const idVal = String(pickField(normMap, ['id', 'clientid', 'код'])).trim();
+      const phoneVal = String(
+        pickField(normMap, ['телефон', 'тел', 'тел.', 'номер телефона', 'мобильный', 'phone'])
+      ).trim();
+      const emailVal = String(
+        pickField(normMap, ['e-mail', 'email', 'почта', 'электронная почта', 'mail'])
+      )
+        .trim()
+        .toLowerCase();
+      const tgVal = String(
+        pickField(normMap, ['telegram', 'тг', 'телеграм', 'tg', '@username'])
+      ).trim();
+      const genderRaw = String(pickField(normMap, ['пол', 'gender', 'sex']))
+        .trim()
+        .toLowerCase();
+      const gender: 'male' | 'female' =
+        genderRaw.startsWith('ж') || genderRaw === 'female' || genderRaw === 'f'
+          ? 'female'
+          : 'male';
+
+      const birthRaw = pickField(normMap, [
+        'дата рождения',
+        'др',
+        'год рождения',
+        'birthdate',
+        'birth_date',
+        'birthyear',
+      ]);
+      const { birthDate, birthYear } = parseSpreadsheetBirthDate(birthRaw);
+
+      const studioRaw = String(pickField(normMap, ['студия', 'филиал', 'studio', 'studioid']))
+        .trim()
+        .toLowerCase();
+      const matchedStudio =
+        (studioRaw &&
+          db.studios.find(
+            (s) =>
+              s.id.toLowerCase() === studioRaw ||
+              s.name.toLowerCase() === studioRaw ||
+              s.name.toLowerCase().includes(studioRaw) ||
+              s.city.toLowerCase() === studioRaw
+          )) ||
+        fallbackStudio;
+
+      const trainerRaw = String(
+        pickField(normMap, ['ведущий тренер', 'тренер', 'trainer', 'assignedtrainer'])
+      )
+        .trim()
+        .toLowerCase();
+      const matchedTrainer = trainerRaw
+        ? db.users.find(
+            (u) =>
+              u.role === 'trainer' &&
+              (u.id.toLowerCase() === trainerRaw || u.name.toLowerCase().includes(trainerRaw))
+          )
+        : undefined;
+
+      const statusRaw = String(pickField(normMap, ['статус', 'status', 'активность']))
+        .trim()
+        .toLowerCase();
+      const clientStatus: 'active' | 'inactive' =
+        statusRaw.includes('не ход') ||
+        statusRaw === 'inactive' ||
+        statusRaw === 'неактивный' ||
+        statusRaw === 'архив' ||
+        statusRaw === 'нет' ||
+        statusRaw === '0'
+          ? 'inactive'
+          : 'active';
+
+      const goalVal = String(pickField(normMap, ['цель тренировок', 'цель', 'goal'])).trim();
+      const contraVal = String(
+        pickField(normMap, ['ограничения', 'противопоказания', 'особенности', 'contraindications'])
+      ).trim();
+      const sessionsRaw = Number(
+        pickField(normMap, ['всего сессий', 'сессий', 'посещения', 'totalsessions'])
+      );
+      const totalSessions =
+        Number.isFinite(sessionsRaw) && sessionsRaw >= 0 ? Math.round(sessionsRaw) : 0;
+      const lastVisitRaw = String(
+        pickField(normMap, ['последний визит', 'lastvisitdate'])
+      ).trim();
+      const lastVisitDate = /^\d{4}-\d{2}-\d{2}$/.test(lastVisitRaw) ? lastVisitRaw : todayStr;
+
+      const phoneDigits = normalizePhoneDigits(phoneVal);
+      const existing =
+        mode === 'create'
+          ? undefined
+          : db.clients.find((c) => {
+              if (idVal && c.id === idVal) return true;
+              if (phoneDigits.length >= 7 && normalizePhoneDigits(c.phone || '') === phoneDigits) {
+                return true;
+              }
+              if (emailVal && c.email && c.email.toLowerCase() === emailVal) return true;
+              if (
+                !phoneDigits &&
+                !emailVal &&
+                c.name.trim().toLowerCase() === nameVal.toLowerCase() &&
+                c.studioId === matchedStudio.id
+              ) {
+                return true;
+              }
+              return false;
+            });
+
+      if (existing) {
+        if (mode === 'skip') {
+          skippedCount += 1;
+          return;
+        }
+        existing.name = nameVal;
+        if (phoneVal) existing.phone = phoneVal;
+        if (emailVal) existing.email = emailVal;
+        if (tgVal) existing.telegram = tgVal;
+        if (genderRaw) existing.gender = gender;
+        if (birthRaw) {
+          existing.birthDate = birthDate;
+          existing.birthYear = birthYear;
+        }
+        if (studioRaw && matchedStudio) existing.studioId = matchedStudio.id;
+        if (matchedTrainer) {
+          existing.assignedTrainerId = matchedTrainer.id;
+          existing.assignedTrainerName = matchedTrainer.name;
+        }
+        if (statusRaw) existing.clientStatus = clientStatus;
+        if (goalVal) existing.goal = goalVal;
+        if (contraVal) existing.contraindications = contraVal;
+        if (Number.isFinite(sessionsRaw) && sessionsRaw > 0) existing.totalSessions = totalSessions;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(lastVisitRaw)) existing.lastVisitDate = lastVisitRaw;
+
+        const linkedUser = existing.userId
+          ? db.users.find((u) => u.id === existing.userId)
+          : undefined;
+        if (linkedUser) {
+          linkedUser.name = existing.name;
+          linkedUser.avatarInitials = makeAvatarInitials(existing.name);
+          linkedUser.phone = existing.phone;
+          if (existing.email) linkedUser.email = existing.email;
+          linkedUser.telegramHandle = existing.telegram;
+          linkedUser.studioId = existing.studioId;
+        }
+        updatedCount += 1;
+        return;
+      }
+
+      const newClient: ClientProfile = {
+        id: uid('cl'),
+        name: nameVal,
+        gender,
+        clientStatus,
+        phone: phoneVal,
+        email: emailVal,
+        telegram: tgVal,
+        studioId: matchedStudio.id,
+        ...(matchedTrainer
+          ? { assignedTrainerId: matchedTrainer.id, assignedTrainerName: matchedTrainer.name }
+          : {}),
+        birthYear,
+        birthDate,
+        goal: goalVal || 'Общее вытяжение и декомпрессия',
+        contraindications: contraVal || 'Нет данных',
+        anthropometry: [],
+        notes: [],
+        npsScore: 95,
+        totalSessions,
+        lastVisitDate,
+      };
+      db.clients.unshift(newClient);
+      createdCount += 1;
+    });
+
+    saveDb(db);
+    broadcast('clients:bulk-imported', { createdCount, updatedCount, skippedCount });
+    res.json({
+      ok: true,
+      totalRows: rawRows.length,
+      createdCount,
+      updatedCount,
+      skippedCount,
+      errors: errors.slice(0, 30),
+    });
+  });
+
   // Clients, Anthropometry, Progress Notes
   app.post('/api/clients', requireAuth(['owner', 'admin', 'trainer']), (req, res) => {
     const currentUser = (req as express.Request & { currentUser: UserAccount }).currentUser;
@@ -3261,12 +4476,17 @@ async function startServer() {
         ? db.users.find((u) => u.id === body.assignedTrainerId && u.role === 'trainer')
         : undefined;
     const cleanAvatar = sanitizeAvatarUrl(body.avatarUrl);
+    const clPhonePayload = buildPhonePayload(
+      Array.isArray(body.phones) ? body.phones : body.phone ? [body.phone] : [],
+      typeof body.phone === 'string' ? body.phone : undefined
+    );
     const client: ClientProfile = {
       id: uid('cl'),
       name: trimmedName,
       gender: body.gender === 'female' ? 'female' : 'male',
       clientStatus: body.clientStatus === 'inactive' ? 'inactive' : 'active',
-      phone: typeof body.phone === 'string' ? body.phone.trim() : '',
+      phone: clPhonePayload.phone,
+      phones: clPhonePayload.phones,
       email: typeof body.email === 'string' ? body.email.trim().toLowerCase() : '',
       telegram: typeof body.telegram === 'string' ? body.telegram.trim() : '',
       ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
@@ -3311,7 +4531,15 @@ async function startServer() {
         if (!body.name.trim()) return res.status(400).json({ error: 'ФИО не может быть пустым' });
         client.name = body.name.trim();
       }
-      if (typeof body.phone === 'string') client.phone = body.phone.trim();
+      if (Array.isArray(body.phones)) {
+        const pPayload = buildPhonePayload(body.phones, typeof body.phone === 'string' ? body.phone : undefined);
+        client.phone = pPayload.phone;
+        client.phones = pPayload.phones;
+      } else if (typeof body.phone === 'string') {
+        const pPayload = buildPhonePayload([body.phone]);
+        client.phone = pPayload.phone;
+        client.phones = pPayload.phones;
+      }
       if (typeof body.email === 'string') client.email = body.email.trim().toLowerCase();
       if (typeof body.telegram === 'string') client.telegram = body.telegram.trim();
       if (body.gender === 'male' || body.gender === 'female') client.gender = body.gender;
@@ -3354,6 +4582,7 @@ async function startServer() {
         linkedUser.name = client.name;
         linkedUser.avatarInitials = makeAvatarInitials(client.name);
         linkedUser.phone = client.phone;
+        linkedUser.phones = client.phones ? [...client.phones] : client.phone ? [client.phone] : [];
         if (client.email !== (linkedUser.email || '').toLowerCase()) {
           linkedUser.email = client.email;
           linkedUser.emailVerified = false;
@@ -3436,7 +4665,21 @@ async function startServer() {
       if (!body.name.trim()) return res.status(400).json({ error: 'ФИО клиента не может быть пустым' });
       client.name = body.name.trim();
     }
-    if (typeof body.phone === 'string') client.phone = body.phone.trim();
+    if (Array.isArray(body.phones)) {
+      const pPayload = buildPhonePayload(body.phones, typeof body.phone === 'string' ? body.phone : undefined);
+      client.phone = pPayload.phone;
+      client.phones = pPayload.phones;
+    } else if (typeof body.phone === 'string') {
+      const pPayload = buildPhonePayload([body.phone]);
+      client.phone = pPayload.phone;
+      client.phones = pPayload.phones;
+    }
+    const linkedStaffEditUser = client.userId ? db.users.find((u) => u.id === client.userId) : undefined;
+    if (linkedStaffEditUser && (Array.isArray(body.phones) || typeof body.phone === 'string')) {
+      linkedStaffEditUser.phone = client.phone;
+      linkedStaffEditUser.phones = client.phones ? [...client.phones] : client.phone ? [client.phone] : [];
+      broadcast('user:updated', stripPassword(linkedStaffEditUser));
+    }
     if (typeof body.email === 'string') client.email = body.email.trim().toLowerCase();
     if (typeof body.telegram === 'string') client.telegram = body.telegram.trim();
     if (body.gender === 'male' || body.gender === 'female') client.gender = body.gender;
@@ -3480,6 +4723,7 @@ async function startServer() {
     if (typeof body.npsScore === 'number' && Number.isFinite(body.npsScore)) {
       client.npsScore = Math.max(0, Math.min(10, Math.round(body.npsScore)));
     }
+    // Sync client phone/phones check already done above; keep birthDate below
     if (typeof body.birthDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.birthDate)) {
       client.birthDate = body.birthDate;
       client.birthYear = Number(body.birthDate.slice(0, 4)) || client.birthYear;
@@ -4817,7 +6061,7 @@ async function startServer() {
       clientId: client.id,
       subject: 'Отчёт по тренировке ПравИло готов',
       messagePreview: `${client.name}, сессия «${sessionRecord.programTitle}» завершена! Макс. тяга: ${sessionRecord.peakWinchKg.toFixed(1)} кг, симметрия ${sessionRecord.avgSymmetryPct}%. Осталось по абонементу: ${remainingSub ? remainingSub.remainingSessions : 0}.`,
-      cabinetLink: `/?cabinet=client&clientId=${client.id}`,
+      cabinetLink: buildServerCabinetUrl(db, client.id, req),
       status: 'delivered',
       sentAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
     };
@@ -4875,7 +6119,7 @@ async function startServer() {
       const nextBooking = db.bookings.find((b) => b.clientId === cl.id && b.status !== 'completed' && b.status !== 'cancelled');
       const studio = db.studios.find((s) => s.id === (nextBooking?.studioId || cl.studioId)) || db.studios[0];
       const activeSub = db.clientSubscriptions.find((s) => s.clientId === cl.id && s.status === 'active');
-      const cabinetLink = `/?cabinet=client&clientId=${cl.id}`;
+      const cabinetLink = buildServerCabinetUrl(db, cl.id, req);
 
       const rendered = message
         .replace(/\{\{client_name\}\}/g, cl.name)
@@ -5220,7 +6464,7 @@ async function startServer() {
     if (isGeneralChat) {
       const isClientSender = currentUser.role === 'client';
       const clientProfile = isClientSender
-        ? db.clients.find((c) => c.userId === currentUser.id) || db.clients[0]
+        ? resolveClientProfileForUser(db, currentUser)
         : undefined;
       const direction: 'inbound' | 'outbound' = isClientSender ? 'inbound' : 'outbound';
       if (direction === 'outbound') {
@@ -5258,7 +6502,7 @@ async function startServer() {
     let client: ClientProfile | undefined;
     let direction: 'inbound' | 'outbound' = 'outbound';
     if (currentUser.role === 'client') {
-      client = db.clients.find((c) => c.userId === currentUser.id) || db.clients[0];
+      client = resolveClientProfileForUser(db, currentUser);
       direction = 'inbound';
     } else {
       client = db.clients.find((c) => c.id === clientId);
@@ -5739,12 +6983,15 @@ async function startServer() {
             city,
             address,
             phone,
+            phones,
             email,
             routeHint,
             socials,
             openHours,
             weekdayOpenHours,
             weekendOpenHours,
+            weekendMode,
+            holidays,
             framesCount,
             description,
             photos,
@@ -5754,12 +7001,15 @@ async function startServer() {
             city,
             address,
             phone,
+            phones: normalizePhoneList(phone, phones),
             email: email || '',
             routeHint: routeHint || '',
             socials,
             openHours,
             weekdayOpenHours,
             weekendOpenHours,
+            weekendMode: normalizeWeekendMode(weekendMode),
+            holidays: sanitizeStudioHolidays(holidays),
             framesCount,
             description: description || '',
             photos: Array.isArray(photos) ? photos : [],
@@ -5776,8 +7026,18 @@ async function startServer() {
           trainerProfile,
         })),
       promos: db.promos
-        .filter((p) => p.active)
-        .map(({ code, title, discountPercent, studioId }) => ({ code, title, discountPercent, studioId })),
+        .filter((p) => {
+          if (!p.active) return false;
+          const todayStr = new Date().toISOString().slice(0, 10);
+          return !p.validUntil || p.validUntil >= todayStr;
+        })
+        .map(({ code, title, discountPercent, studioId, validUntil }) => ({
+          code,
+          title,
+          discountPercent,
+          studioId,
+          validUntil,
+        })),
       reviews: db.reviews || [],
       brandAbout: db.brandAbout || DEFAULT_BRAND_ABOUT,
       prefillClient: matchedClient
@@ -5785,6 +7045,7 @@ async function startServer() {
             id: matchedClient.id,
             name: matchedClient.name,
             phone: matchedClient.phone,
+            phones: normalizePhoneList(matchedClient.phone, matchedClient.phones),
             email: matchedClient.email,
             telegram: matchedClient.telegram,
             studioId: matchedClient.studioId,
@@ -5825,18 +7086,29 @@ async function startServer() {
     const bookingDate = body.date || new Date().toISOString().slice(0, 10);
     const bookingTime = body.time || '12:00';
     if (!isTimeWithinOpenHours(bookingTime, studio, bookingDate)) {
+      const daySchedule = getStudioDaySchedule(studio, bookingDate);
+      if (!daySchedule.isOpen) {
+        return res.status(400).json({
+          error: `На ${bookingDate} приём в студии закрыт (${daySchedule.label})`,
+        });
+      }
       const range = getStudioHoursForDate(studio, bookingDate);
-      const dayTypeLabel = isWeekendDate(bookingDate) ? 'выходные' : 'будни';
+      const dayTypeLabel = daySchedule.label || (isWeekendDate(bookingDate) ? 'выходные' : 'будни');
       return res.status(400).json({
         error: `Время записи (${bookingTime}) выходит за часы приёма студии (${dayTypeLabel}: ${range.start} – ${range.end})`,
       });
     }
 
-    const phoneDigits = body.clientPhone.replace(/\D/g, '').slice(-10);
+    const formattedBookingPhone = formatStoredPhone(body.clientPhone.trim());
+    const phoneDigits = normalizeClientPhoneDigits(formattedBookingPhone || body.clientPhone);
     let client =
       (body.clientId && db.clients.find((c) => c.id === body.clientId)) ||
       (phoneDigits.length >= 7
-        ? db.clients.find((c) => c.phone.replace(/\D/g, '').endsWith(phoneDigits))
+        ? db.clients.find((c) =>
+            normalizePhoneList(c.phone, c.phones).some(
+              (p) => normalizeClientPhoneDigits(p) === phoneDigits
+            )
+          )
         : undefined);
 
     if (!client) {
@@ -5844,7 +7116,8 @@ async function startServer() {
         id: uid('cl'),
         name: body.clientName.trim(),
         gender: 'male',
-        phone: body.clientPhone.trim(),
+        phone: formattedBookingPhone || body.clientPhone.trim(),
+        phones: formattedBookingPhone ? [formattedBookingPhone] : [body.clientPhone.trim()],
         email: body.clientEmail?.trim() || '',
         telegram: body.clientTelegram?.trim() || '',
         studioId: studio.id,
@@ -5864,8 +7137,13 @@ async function startServer() {
     let finalAmount = service.priceRub;
     let appliedPromo: string | undefined;
     if (body.promoCode?.trim()) {
+      const todayStr = new Date().toISOString().slice(0, 10);
       const promo = db.promos.find(
-        (p) => p.code.toUpperCase() === body.promoCode!.trim().toUpperCase() && p.active
+        (p) =>
+          p.code.toUpperCase() === body.promoCode!.trim().toUpperCase() &&
+          p.active &&
+          (p.studioId === 'all' || p.studioId === studio.id) &&
+          (!p.validUntil || p.validUntil >= todayStr)
       );
       if (promo) {
         finalAmount = Math.round(service.priceRub * (1 - promo.discountPercent / 100));
@@ -5902,12 +7180,13 @@ async function startServer() {
       : client.email
       ? 'email'
       : 'push';
+    const clientCabinetUrl = buildServerCabinetUrl(db, client.id, req);
     const delivery = await deliverExternalNotification({
       settings: db.messagingSettings,
       channel: confirmChannel,
       client,
       subject: 'Подтверждение онлайн-записи · ЭТАЛОН ПРАВИЛО',
-      text: `${client.name}, ваша заявка на ${bookingDate} в ${bookingTime} (${studio.address}, тренер ${trainer.name}) принята! Кабинет: /?cabinet=client&clientId=${client.id}`,
+      text: `${client.name}, ваша заявка на ${bookingDate} в ${bookingTime} (${studio.address}, тренер ${trainer.name}) принята! Кабинет: ${clientCabinetUrl}`,
     });
 
     const log: NotificationLog = {
@@ -5918,7 +7197,7 @@ async function startServer() {
       clientId: client.id,
       subject: 'Онлайн-запись по ссылке',
       messagePreview: confirmText,
-      cabinetLink: `/?cabinet=client&clientId=${client.id}`,
+      cabinetLink: clientCabinetUrl,
       status: delivery.deliveryStatus === 'failed' ? 'sent' : 'delivered',
       sentAt: nowStr,
     };
@@ -5949,7 +7228,7 @@ async function startServer() {
       booking,
       clientId: client.id,
       studioAddress: studio.address,
-      cabinetLink: `/?cabinet=client&clientId=${client.id}`,
+      cabinetLink: clientCabinetUrl,
     });
   });
 
@@ -6259,7 +7538,9 @@ async function startServer() {
       current.requireEmailVerificationOnLogin = body.requireEmailVerificationOnLogin;
     }
     if (typeof body.domainUrl === 'string') {
-      current.domainUrl = body.domainUrl.trim();
+      const normalized = body.domainUrl.trim() ? normalizeDomainOrigin(body.domainUrl) : '';
+      current.domainUrl = normalized;
+      current.publicDomainUrl = normalized;
     }
     if (
       body.tunnelMode === 'cloudflare' ||
@@ -6289,6 +7570,7 @@ async function startServer() {
     }
     db.systemSettings = current;
     saveDb(db);
+    broadcast('system:domain-updated', { publicDomainUrl: current.domainUrl || '' });
     res.json(current);
   });
 

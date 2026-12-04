@@ -17,6 +17,8 @@ import {
   User,
   Phone,
   CreditCard,
+  Sparkles,
+  CalendarRange,
 } from 'lucide-react';
 import type {
   Booking,
@@ -26,24 +28,38 @@ import type {
   RatingReview,
   ServiceItem,
   Studio,
+  StudioHolidayEntry,
   TrainerSchedule,
+  TrainerSchedulePattern,
   UserAccount,
+  WeekendWorkMode,
 } from '../types';
 import { apiRequest } from '../utils/api';
 import { getRatingStats } from '../utils/reviews';
 import { RatingBadge } from './RatingStars';
 import {
   formatStudioOpenHours,
+  getRussianHolidayTitle,
+  getStudioDaySchedule,
   getStudioHoursBounds,
   getStudioHoursForDate,
+  getUpcomingRussianHolidayPresets,
+  getWeekendShortLabel,
   isTimeWithinOpenHours,
   isWeekendDate,
   parseStudioScheduleHours,
+  sanitizeStudioHolidays,
 } from '../utils/studioHours';
+import {
+  buildMultiMonthDateRange,
+  getMonDayOfWeek,
+  resolveTrainerShiftsForDate,
+} from '../utils/trainerSchedule';
 import {
   SERVICE_CATEGORY_OPTIONS,
   inferServiceCategory,
 } from '../utils/serviceCategories';
+import { formatPhonesInline } from '../utils/phoneFormat';
 
 interface ScheduleProps {
   currentUser: UserAccount;
@@ -61,6 +77,7 @@ interface ScheduleProps {
   onScheduleAdded: (s: TrainerSchedule) => void;
   onScheduleUpdated?: (s: TrainerSchedule) => void;
   onScheduleDeleted: (id: string) => void;
+  onSchedulesBatchUpdated?: (schedules: TrainerSchedule[]) => void;
   onStudioUpdated?: (s: Studio) => void;
   onStartLiveSession: (booking: Booking) => void;
   initialBookingClientRequest?: { clientId: string; nonce: number } | null;
@@ -217,6 +234,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
   onScheduleAdded,
   onScheduleUpdated,
   onScheduleDeleted,
+  onSchedulesBatchUpdated,
   onStudioUpdated,
   onStartLiveSession,
   initialBookingClientRequest,
@@ -231,12 +249,46 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [liveError, setLiveError] = useState('');
 
-  // Studio Reception Hours edit state (Weekday & Weekend)
+  // Trainer Work Schedule Planner Mode (Monthly / Multi-month vs Weekly Template)
+  const [trainerScheduleView, setTrainerScheduleView] = useState<'monthly' | 'weekly'>('monthly');
+  const [scheduleMonthAnchor, setScheduleMonthAnchor] = useState<Date>(
+    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+  );
+  const [scheduleMonthsHorizon, setScheduleMonthsHorizon] = useState<1 | 2 | 3>(1);
+  const [scheduleTrainerFilter, setScheduleTrainerFilter] = useState<string>('all');
+  const [dragDateShiftId, setDragDateShiftId] = useState<string | null>(null);
+  const [dragHoverDateIso, setDragHoverDateIso] = useState<string | null>(null);
+
+  // Batch Multi-month Schedule Generator Modal State
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
+  const [genTrainerScope, setGenTrainerScope] = useState<'single' | 'all'>('single');
+  const [genTrainerId, setGenTrainerId] = useState('');
+  const [genStudioId, setGenStudioId] = useState('');
+  const [genStartDate, setGenStartDate] = useState(() => toIsoDate(new Date()));
+  const [genMonthsCount, setGenMonthsCount] = useState<1 | 2 | 3 | 6>(1);
+  const [genPattern, setGenPattern] = useState<TrainerSchedulePattern>('2_2');
+  const [genCustomDays, setGenCustomDays] = useState<number[]>([0, 1, 2, 3, 4]);
+  const [genStartTime, setGenStartTime] = useState('09:00');
+  const [genEndTime, setGenEndTime] = useState('19:00');
+  const [genRespectStudio, setGenRespectStudio] = useState(true);
+  const [genMarkDaysOff, setGenMarkDaysOff] = useState(true);
+  const [genOverwrite, setGenOverwrite] = useState(true);
+  const [genSubmitting, setGenSubmitting] = useState(false);
+  const [genError, setGenError] = useState('');
+
+  // Studio Reception Hours edit state (Weekday, 1-or-2 Weekend days, Holidays)
   const [editingStudioId, setEditingStudioId] = useState<string | null>(null);
   const [editWeekdayStart, setEditWeekdayStart] = useState('09:00');
   const [editWeekdayEnd, setEditWeekdayEnd] = useState('21:00');
   const [editWeekendStart, setEditWeekendStart] = useState('10:00');
   const [editWeekendEnd, setEditWeekendEnd] = useState('20:00');
+  const [editWeekendMode, setEditWeekendMode] = useState<WeekendWorkMode>('both');
+  const [editHolidays, setEditHolidays] = useState<StudioHolidayEntry[]>([]);
+  const [newHolidayDate, setNewHolidayDate] = useState('');
+  const [newHolidayTitle, setNewHolidayTitle] = useState('');
+  const [newHolidayClosed, setNewHolidayClosed] = useState(true);
+  const [newHolidayStart, setNewHolidayStart] = useState('10:00');
+  const [newHolidayEnd, setNewHolidayEnd] = useState('18:00');
   const [studioHoursError, setStudioHoursError] = useState('');
   const [savingStudioHours, setSavingStudioHours] = useState(false);
 
@@ -256,6 +308,9 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
   const [editingShift, setEditingShift] = useState<TrainerSchedule | null>(null);
   const [schTrainerId, setSchTrainerId] = useState(trainers[0]?.id || '');
   const [schStudioId, setSchStudioId] = useState(studios[0]?.id || '');
+  const [schMode, setSchMode] = useState<'weekly' | 'date'>('weekly');
+  const [schSpecificDate, setSchSpecificDate] = useState(() => toIsoDate(new Date()));
+  const [schIsDayOff, setSchIsDayOff] = useState(false);
   const [schDay, setSchDay] = useState(0);
   const [schStart, setSchStart] = useState('09:00');
   const [schEnd, setSchEnd] = useState('19:00');
@@ -522,7 +577,37 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
     setEditWeekdayEnd(parsed.weekday.end);
     setEditWeekendStart(parsed.weekend.start);
     setEditWeekendEnd(parsed.weekend.end);
+    setEditWeekendMode(parsed.weekendMode);
+    setEditHolidays(parsed.holidays);
+    setNewHolidayDate('');
+    setNewHolidayTitle('');
+    setNewHolidayClosed(true);
+    setNewHolidayStart('10:00');
+    setNewHolidayEnd('18:00');
     setStudioHoursError('');
+  };
+
+  const handleAddHolidayDraft = () => {
+    setStudioHoursError('');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newHolidayDate)) {
+      setStudioHoursError('Выберите дату праздничного дня');
+      return;
+    }
+    if (!newHolidayClosed && newHolidayEnd <= newHolidayStart) {
+      setStudioHoursError('В праздничный день время закрытия должно быть позже открытия');
+      return;
+    }
+    const entry: StudioHolidayEntry = {
+      date: newHolidayDate,
+      title: newHolidayTitle.trim(),
+      closed: newHolidayClosed,
+      ...(newHolidayClosed ? {} : { start: newHolidayStart, end: newHolidayEnd }),
+    };
+    setEditHolidays((prev) =>
+      sanitizeStudioHolidays([...prev.filter((h) => h.date !== newHolidayDate), entry])
+    );
+    setNewHolidayDate('');
+    setNewHolidayTitle('');
   };
 
   const handleSaveStudioHours = async (studioId: string) => {
@@ -539,11 +624,15 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
     try {
       const formatted = formatStudioOpenHours(
         { start: editWeekdayStart, end: editWeekdayEnd },
-        { start: editWeekendStart, end: editWeekendEnd }
+        { start: editWeekendStart, end: editWeekendEnd },
+        editWeekendMode
       );
       const updated = await apiRequest<Studio>(`/api/studios/${studioId}`, {
         method: 'PATCH',
-        body: JSON.stringify(formatted),
+        body: JSON.stringify({
+          ...formatted,
+          holidays: sanitizeStudioHolidays(editHolidays),
+        }),
       });
       onStudioUpdated?.(updated);
       setEditingStudioId(null);
@@ -556,28 +645,65 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
     }
   };
 
-  const openAddShiftModal = (dayIdx = 0) => {
+  const openAddShiftModal = (dayIdx = 0, specificDate?: string, prefillTrainerId?: string) => {
     setEditingShift(null);
     setShiftError('');
-    setSchTrainerId(trainers[0]?.id || '');
+    setSchTrainerId(
+      prefillTrainerId && prefillTrainerId !== 'all'
+        ? prefillTrainerId
+        : trainers[0]?.id || ''
+    );
     setSchStudioId(
       selectedStudioId !== 'all' ? selectedStudioId : studios[0]?.id || ''
     );
-    setSchDay(dayIdx);
+    if (specificDate) {
+      setSchMode('date');
+      setSchSpecificDate(specificDate);
+      setSchDay(getMonDayOfWeek(specificDate));
+    } else {
+      setSchMode('weekly');
+      setSchSpecificDate(toIsoDate(new Date()));
+      setSchDay(dayIdx);
+    }
+    setSchIsDayOff(false);
     setSchStart('09:00');
     setSchEnd('19:00');
     setSchActive(true);
     setShowShiftModal(true);
   };
 
-  const openEditShiftModal = (sh: TrainerSchedule) => {
+  const openEditShiftModal = (sh: TrainerSchedule, overrideDate?: string) => {
+    // If editing a weekly template directly from a calendar date cell, create a date-specific override for that date
+    if (overrideDate && !sh.specificDate) {
+      setEditingShift(null);
+      setShiftError('');
+      setSchTrainerId(sh.trainerId);
+      setSchStudioId(sh.studioId);
+      setSchMode('date');
+      setSchSpecificDate(overrideDate);
+      setSchDay(getMonDayOfWeek(overrideDate));
+      setSchIsDayOff(false);
+      setSchStart(sh.startTime);
+      setSchEnd(sh.endTime);
+      setSchActive(sh.active !== false);
+      setShowShiftModal(true);
+      return;
+    }
     setEditingShift(sh);
     setShiftError('');
     setSchTrainerId(sh.trainerId);
     setSchStudioId(sh.studioId);
+    if (sh.specificDate) {
+      setSchMode('date');
+      setSchSpecificDate(sh.specificDate);
+    } else {
+      setSchMode('weekly');
+      setSchSpecificDate(toIsoDate(new Date()));
+    }
+    setSchIsDayOff(Boolean(sh.isDayOff));
     setSchDay(sh.dayOfWeek);
-    setSchStart(sh.startTime);
-    setSchEnd(sh.endTime);
+    setSchStart(sh.isDayOff ? '09:00' : sh.startTime);
+    setSchEnd(sh.isDayOff ? '19:00' : sh.endTime);
     setSchActive(sh.active !== false);
     setShowShiftModal(true);
   };
@@ -585,41 +711,47 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
   const handleSaveShift = async (e: React.FormEvent) => {
     e.preventDefault();
     setShiftError('');
-    if (!schEnd || !schStart || schEnd <= schStart) {
+    if (schMode === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(schSpecificDate)) {
+      setShiftError('Выберите корректную дату');
+      return;
+    }
+    const isDayOff = schMode === 'date' && schIsDayOff;
+    if (!isDayOff && (!schEnd || !schStart || schEnd <= schStart)) {
       setShiftError('Время окончания смены должно быть позже начала');
       return;
     }
     setSavingShift(true);
     try {
+      const payload = {
+        trainerId: schTrainerId || trainers[0]?.id,
+        studioId: schStudioId || studios[0]?.id,
+        dayOfWeek: schMode === 'date' ? getMonDayOfWeek(schSpecificDate) : schDay,
+        specificDate: schMode === 'date' ? schSpecificDate : null,
+        isDayOff,
+        startTime: isDayOff ? '00:00' : schStart,
+        endTime: isDayOff ? '00:00' : schEnd,
+        active: isDayOff ? false : schActive,
+      };
       if (editingShift) {
         const updated = await apiRequest<TrainerSchedule>(
           `/api/schedules/${editingShift.id}`,
           {
             method: 'PATCH',
-            body: JSON.stringify({
-              trainerId: schTrainerId || trainers[0]?.id,
-              studioId: schStudioId || studios[0]?.id,
-              dayOfWeek: schDay,
-              startTime: schStart,
-              endTime: schEnd,
-              active: schActive,
-            }),
+            body: JSON.stringify(payload),
           }
         );
         onScheduleUpdated?.(updated);
       } else {
         const created = await apiRequest<TrainerSchedule>('/api/schedules', {
           method: 'POST',
-          body: JSON.stringify({
-            trainerId: schTrainerId || trainers[0]?.id,
-            studioId: schStudioId || studios[0]?.id,
-            dayOfWeek: schDay,
-            startTime: schStart,
-            endTime: schEnd,
-            active: schActive,
-          }),
+          body: JSON.stringify(payload),
         });
-        onScheduleAdded(created);
+        // POST /api/schedules may upsert an existing date-specific shift for same trainer+date
+        if (schedules.some((s) => s.id === created.id)) {
+          onScheduleUpdated?.(created);
+        } else {
+          onScheduleAdded(created);
+        }
       }
       setShowShiftModal(false);
       setEditingShift(null);
@@ -627,6 +759,118 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
       setShiftError(err instanceof Error ? err.message : 'Не удалось сохранить смену');
     } finally {
       setSavingShift(false);
+    }
+  };
+
+  const openGenerateScheduleModal = (prefillStartDate?: string) => {
+    setGenError('');
+    const defaultTrainer =
+      scheduleTrainerFilter !== 'all' ? scheduleTrainerFilter : trainers[0]?.id || '';
+    setGenTrainerId(defaultTrainer);
+    setGenTrainerScope(scheduleTrainerFilter === 'all' && trainers.length > 1 ? 'all' : 'single');
+    setGenStudioId(selectedStudioId !== 'all' ? selectedStudioId : studios[0]?.id || '');
+    setGenStartDate(prefillStartDate || toIsoDate(scheduleMonthAnchor));
+    setShowGenerateModal(true);
+  };
+
+  const handleGenerateMultiMonthSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGenError('');
+    const targetTrainerIds =
+      genTrainerScope === 'all'
+        ? trainers
+            .filter((t) => selectedStudioId === 'all' || !t.studioId || t.studioId === selectedStudioId)
+            .map((t) => t.id)
+        : genTrainerId
+        ? [genTrainerId]
+        : [];
+    if (targetTrainerIds.length === 0) {
+      setGenError('Выберите хотя бы одного тренера');
+      return;
+    }
+    if (genPattern !== 'weekly_template' && (!genEndTime || !genStartTime || genEndTime <= genStartTime)) {
+      setGenError('Время окончания смены должно быть позже начала');
+      return;
+    }
+    setGenSubmitting(true);
+    try {
+      const result = await apiRequest<{
+        ok: boolean;
+        schedules: TrainerSchedule[];
+      }>('/api/schedules/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          trainerIds: targetTrainerIds,
+          studioId: genStudioId || studios[0]?.id,
+          startDate: genStartDate,
+          monthsCount: genMonthsCount,
+          pattern: genPattern,
+          customDays: genCustomDays,
+          startTime: genStartTime,
+          endTime: genEndTime,
+          respectStudioSchedule: genRespectStudio,
+          markDaysOff: genMarkDaysOff,
+          overwriteExisting: genOverwrite,
+        }),
+      });
+      onSchedulesBatchUpdated?.(result.schedules);
+      setShowGenerateModal(false);
+      // Jump calendar anchor to start month if needed
+      const parsedStart = parseIsoDate(genStartDate);
+      setScheduleMonthAnchor(new Date(parsedStart.getFullYear(), parsedStart.getMonth(), 1));
+      setScheduleMonthsHorizon(genMonthsCount >= 3 ? 3 : genMonthsCount === 2 ? 2 : 1);
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'Не удалось сформировать график');
+    } finally {
+      setGenSubmitting(false);
+    }
+  };
+
+  const handleClearVisibleMonthsSchedule = async () => {
+    if (!canManageSchedule) return;
+    const startIso = toIsoDate(
+      new Date(scheduleMonthAnchor.getFullYear(), scheduleMonthAnchor.getMonth(), 1)
+    );
+    const endIso = toIsoDate(
+      new Date(scheduleMonthAnchor.getFullYear(), scheduleMonthAnchor.getMonth() + scheduleMonthsHorizon, 0)
+    );
+    try {
+      const result = await apiRequest<{ ok: boolean; schedules: TrainerSchedule[] }>(
+        '/api/schedules/clear-range',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            trainerId: scheduleTrainerFilter,
+            studioId: selectedStudioId,
+            startDate: startIso,
+            endDate: endIso,
+          }),
+        }
+      );
+      onSchedulesBatchUpdated?.(result.schedules);
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Не удалось очистить график за период');
+    }
+  };
+
+  const handleDropDateShift = async (targetDateIso: string) => {
+    const id = dragDateShiftId;
+    setDragDateShiftId(null);
+    setDragHoverDateIso(null);
+    if (!id || !canManageSchedule) return;
+    const sh = schedules.find((s) => s.id === id);
+    if (!sh || sh.specificDate === targetDateIso) return;
+    const prev = { ...sh };
+    onScheduleUpdated?.({ ...sh, specificDate: targetDateIso, dayOfWeek: getMonDayOfWeek(targetDateIso) });
+    try {
+      const updated = await apiRequest<TrainerSchedule>(`/api/schedules/${sh.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ specificDate: targetDateIso }),
+      });
+      onScheduleUpdated?.(updated);
+    } catch (err) {
+      onScheduleUpdated?.(prev);
+      setLiveError(err instanceof Error ? err.message : 'Не удалось перенести смену на дату');
     }
   };
 
@@ -824,8 +1068,8 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
 
   const bookingStudio =
     studios.find((s) => s.id === (bStudioId || studios[0]?.id)) || studios[0];
+  const bookingDaySchedule = getStudioDaySchedule(bookingStudio, bDate);
   const bookingStudioRange = getStudioHoursForDate(bookingStudio, bDate);
-  const bookingIsWeekend = isWeekendDate(bDate);
   const bookingTimeOutOfRange = bookingStudio
     ? !isTimeWithinOpenHours(bTime, bookingStudio, bDate)
     : false;
@@ -834,12 +1078,88 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
 
   const editBookingStudio =
     studios.find((s) => s.id === ebStudioId) || studios[0];
+  const editBookingDaySchedule = getStudioDaySchedule(editBookingStudio, ebDate);
   const editBookingRange = getStudioHoursForDate(editBookingStudio, ebDate);
-  const editBookingIsWeekend = isWeekendDate(ebDate);
   const editBookingOutOfRange =
     editBookingStudio && ebStatus !== 'cancelled'
       ? !isTimeWithinOpenHours(ebTime, editBookingStudio, ebDate)
       : false;
+
+  const getDateBadgeForCalendar = useCallback(
+    (
+      iso: string
+    ): {
+      kind: 'holiday_closed' | 'holiday_custom' | 'holiday_open' | 'closed_weekend' | 'weekend';
+      text: string;
+      shortText: string;
+    } | null => {
+      const russianHoliday = getRussianHolidayTitle(iso);
+      if (visibleStudios.length === 0) {
+        if (russianHoliday) {
+          return {
+            kind: 'holiday_open',
+            text: `Праздник: ${russianHoliday}`,
+            shortText: russianHoliday,
+          };
+        }
+        if (isWeekendDate(iso)) {
+          return { kind: 'weekend', text: 'Выходной', shortText: 'Выходной' };
+        }
+        return null;
+      }
+
+      const infos = visibleStudios.map((st) => getStudioDaySchedule(st, iso));
+      const holidayClosed = infos.find((i) => i.dayType === 'holiday_closed');
+      if (
+        holidayClosed &&
+        (visibleStudios.length === 1 || infos.every((i) => i.dayType === 'holiday_closed'))
+      ) {
+        const name = holidayClosed.holidayTitle || russianHoliday;
+        return {
+          kind: 'holiday_closed',
+          text: name ? `Праздник: ${name} (закр.)` : 'Праздник (закр.)',
+          shortText: name ? `${name} (закр.)` : 'Праздник (закр.)',
+        };
+      }
+
+      const holidayCustom = infos.find((i) => i.dayType === 'holiday_custom');
+      if (holidayCustom) {
+        const name = holidayCustom.holidayTitle || russianHoliday || 'Праздник';
+        return {
+          kind: 'holiday_custom',
+          text: `${name} (${holidayCustom.start}–${holidayCustom.end})`,
+          shortText: `${name} (${holidayCustom.start}–${holidayCustom.end})`,
+        };
+      }
+
+      if (russianHoliday) {
+        return {
+          kind: 'holiday_open',
+          text: `Праздник: ${russianHoliday}`,
+          shortText: russianHoliday,
+        };
+      }
+
+      if (infos.every((i) => i.dayType === 'closed_weekend')) {
+        return {
+          kind: 'closed_weekend',
+          text: 'Выходной (не раб.)',
+          shortText: 'Вых. (не раб.)',
+        };
+      }
+
+      if (isWeekendDate(iso) || infos.some((i) => i.dayType === 'weekend')) {
+        return {
+          kind: 'weekend',
+          text: 'Выходной',
+          shortText: 'Выходной',
+        };
+      }
+
+      return null;
+    },
+    [visibleStudios]
+  );
 
   const navigatePeriod = (dir: -1 | 1) => {
     if (viewMode === 'month') {
@@ -1005,7 +1325,18 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-[11px] st-muted">
-              <span>Перетащите запись на другой день или время для переноса · Нажмите на запись, чтобы раскрыть</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-violet-500" />
+                <span>Выходной</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                <span>Праздник</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                <span>Студия закрыта</span>
+              </span>
               <span className="font-mono font-medium">
                 Записей: {filteredBookings.length}
               </span>
@@ -1024,29 +1355,63 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                   {weekDates.map((d, idx) => {
                     const iso = toIsoDate(d);
                     const isToday = iso === todayIso;
-                    const dayShifts = schedules.filter(
-                      (s) =>
-                        s.dayOfWeek === idx &&
-                        s.active !== false &&
-                        (selectedStudioId === 'all' || s.studioId === selectedStudioId) &&
-                        (trainerFilter === 'all' || s.trainerId === trainerFilter)
-                    );
+                    const calBadge = getDateBadgeForCalendar(iso);
+                    const dayShifts = resolveTrainerShiftsForDate(schedules, iso, {
+                      studioId: selectedStudioId,
+                      trainerId: trainerFilter,
+                    });
                     return (
                       <div
                         key={iso}
                         className={`px-2.5 py-2 border-r last:border-r-0 st-border flex items-center justify-between gap-1 ${
-                          isToday ? 'st-accent-soft' : ''
+                          isToday
+                            ? 'st-accent-soft'
+                            : calBadge?.kind === 'holiday_closed'
+                            ? 'bg-rose-50/75 dark:bg-rose-950/25'
+                            : calBadge?.kind === 'holiday_custom' || calBadge?.kind === 'holiday_open'
+                            ? 'bg-amber-50/75 dark:bg-amber-950/25'
+                            : calBadge?.kind === 'closed_weekend'
+                            ? 'bg-slate-100/85 dark:bg-slate-900/65'
+                            : calBadge?.kind === 'weekend'
+                            ? 'bg-violet-50/70 dark:bg-violet-950/20'
+                            : ''
                         }`}
                       >
-                        <div>
+                        <div className="min-w-0">
                           <div className="text-xs font-semibold flex items-center gap-1.5">
-                            <span>
+                            <span
+                              className={
+                                calBadge?.kind === 'holiday_closed'
+                                  ? 'text-rose-700 dark:text-rose-300'
+                                  : calBadge?.kind === 'holiday_custom' || calBadge?.kind === 'holiday_open'
+                                  ? 'text-amber-800 dark:text-amber-300'
+                                  : calBadge?.kind === 'weekend'
+                                  ? 'text-violet-800 dark:text-violet-300'
+                                  : ''
+                              }
+                            >
                               {DAYS[idx]} {d.getDate()} {MONTHS_SHORT[d.getMonth()]}
                             </span>
                             {isToday && (
                               <span className="w-1.5 h-1.5 rounded-full st-accent-bg inline-block" />
                             )}
                           </div>
+                          {calBadge && (
+                            <div
+                              className={`text-[10px] font-medium truncate ${
+                                calBadge.kind === 'holiday_closed'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : calBadge.kind === 'holiday_custom' || calBadge.kind === 'holiday_open'
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : calBadge.kind === 'weekend'
+                                  ? 'text-violet-700 dark:text-violet-300'
+                                  : 'st-muted'
+                              }`}
+                              title={calBadge.text}
+                            >
+                              {calBadge.text}
+                            </div>
+                          )}
                           <div className="text-[10px] st-muted">
                             {dayShifts.length > 0
                               ? `Смен: ${dayShifts.length}`
@@ -1057,7 +1422,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                           type="button"
                           onClick={() => openNewBookingAt(iso, '12:00')}
                           title={`Записать на ${iso}`}
-                          className="p-1 rounded border st-border st-surface text-[10px] st-muted hover:opacity-90 cursor-pointer"
+                          className="p-1 rounded border st-border st-surface text-[10px] st-muted hover:opacity-90 cursor-pointer shrink-0"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -1198,11 +1563,22 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                             );
                           };
 
+                          const colBadge = getDateBadgeForCalendar(iso);
                           return (
                             <div
                               key={iso}
                               className={`border-r last:border-r-0 st-border flex flex-col ${
-                                iso === todayIso ? 'bg-cyan-500/[0.025]' : ''
+                                iso === todayIso
+                                  ? 'bg-cyan-500/[0.025]'
+                                  : colBadge?.kind === 'holiday_closed'
+                                  ? 'bg-rose-500/[0.04]'
+                                  : colBadge?.kind === 'holiday_custom' || colBadge?.kind === 'holiday_open'
+                                  ? 'bg-amber-500/[0.04]'
+                                  : colBadge?.kind === 'closed_weekend'
+                                  ? 'bg-slate-500/[0.06]'
+                                  : colBadge?.kind === 'weekend'
+                                  ? 'bg-violet-500/[0.03]'
+                                  : ''
                               }`}
                             >
                               {renderDropSubZone(hourLabel, false)}
@@ -1221,12 +1597,17 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
             <div className="overflow-x-auto">
               <div className="min-w-[760px]">
                 <div className="grid grid-cols-7 border-b st-border st-surface-muted">
-                  {DAYS.map((dayName) => (
+                  {DAYS.map((dayName, dayIdx) => (
                     <div
                       key={dayName}
-                      className="px-3 py-2 text-xs font-semibold text-center border-r last:border-r-0 st-border"
+                      className={`px-3 py-2 text-xs font-semibold text-center border-r last:border-r-0 st-border ${
+                        dayIdx >= 5 ? 'text-violet-700 dark:text-violet-300 bg-violet-500/[0.06]' : ''
+                      }`}
                     >
                       {dayName}
+                      {dayIdx >= 5 && (
+                        <span className="ml-1 text-[10px] font-normal opacity-80">вых.</span>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1237,6 +1618,11 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                     const isToday = iso === todayIso;
                     const dayBookings = bookingsByDate.get(iso) || [];
                     const isOver = dragHoverSlot === iso;
+                    const calBadge = getDateBadgeForCalendar(iso);
+                    const dayShifts = resolveTrainerShiftsForDate(schedules, iso, {
+                      studioId: selectedStudioId,
+                      trainerId: trainerFilter,
+                    });
 
                     return (
                       <div
@@ -1256,18 +1642,45 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                         }}
                         className={`min-h-[126px] p-2 space-y-1.5 transition-colors ${
                           !isCurrentMonth ? 'opacity-45 st-surface-muted' : ''
-                        } ${isToday ? 'bg-cyan-500/[0.04]' : ''} ${
+                        } ${
+                          isToday
+                            ? 'bg-cyan-500/[0.04]'
+                            : calBadge?.kind === 'holiday_closed'
+                            ? 'bg-rose-50/55 dark:bg-rose-950/20'
+                            : calBadge?.kind === 'holiday_custom' || calBadge?.kind === 'holiday_open'
+                            ? 'bg-amber-50/55 dark:bg-amber-950/20'
+                            : calBadge?.kind === 'closed_weekend'
+                            ? 'bg-slate-100/70 dark:bg-slate-900/50'
+                            : calBadge?.kind === 'weekend'
+                            ? 'bg-violet-50/45 dark:bg-violet-950/15'
+                            : ''
+                        } ${
                           isOver ? 'bg-cyan-500/15 ring-2 ring-inset ring-cyan-500' : ''
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={`text-xs font-mono font-semibold px-1.5 py-0.5 rounded ${
-                              isToday ? 'st-accent-bg' : ''
-                            }`}
-                          >
-                            {d.getDate()}
-                          </span>
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`text-xs font-mono font-semibold px-1.5 py-0.5 rounded ${
+                                isToday
+                                  ? 'st-accent-bg'
+                                  : calBadge?.kind === 'holiday_closed'
+                                  ? 'text-rose-700 dark:text-rose-300'
+                                  : calBadge?.kind === 'holiday_custom' || calBadge?.kind === 'holiday_open'
+                                  ? 'text-amber-800 dark:text-amber-300'
+                                  : calBadge?.kind === 'weekend'
+                                  ? 'text-violet-700 dark:text-violet-300'
+                                  : ''
+                              }`}
+                            >
+                              {d.getDate()}
+                            </span>
+                            {isCurrentMonth && dayShifts.length > 0 && (
+                              <span className="text-[10px] font-mono st-muted">
+                                {dayShifts.length} см.
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
                             onClick={() => openNewBookingAt(iso, '12:00')}
@@ -1277,6 +1690,22 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
+                        {calBadge && (
+                          <div
+                            className={`inline-block max-w-full px-1.5 py-0.5 rounded text-[10px] font-medium truncate ${
+                              calBadge.kind === 'holiday_closed'
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : calBadge.kind === 'holiday_custom' || calBadge.kind === 'holiday_open'
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                : calBadge.kind === 'weekend'
+                                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title={calBadge.text}
+                          >
+                            {calBadge.shortText}
+                          </div>
+                        )}
 
                         <div className="space-y-1">
                           {dayBookings.map((bk) => {
@@ -1449,7 +1878,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                             <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
                               <div className="flex flex-wrap items-center gap-4">
                                 <span>
-                                  <strong>Телефон:</strong> {cl?.phone || '—'}
+                                  <strong>Телефон:</strong> {formatPhonesInline(cl, '—')}
                                 </span>
                                 <span>
                                   <strong>Telegram:</strong> {cl?.telegram || '—'}
@@ -1495,163 +1924,549 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
         </div>
       )}
 
-      {/* Trainer Shift Schedule (Real-time Editable + Pointer Drag & Drop Across Days) */}
+      {/* Trainer Shift Schedule (Monthly / Multi-Month Calendar + Weekly Template) */}
       <div className="rounded-xl st-surface border st-border overflow-hidden">
         <div className="px-5 py-4 border-b st-border flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-base font-semibold">
-              График работы тренеров по дням недели
-            </h3>
-            <p className="text-xs st-muted mt-0.5">
-              Редактируется в реальном времени · Перетащите карточку смены на другой день недели, нажмите для правки или удалите кнопкой корзины
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="font-display text-base font-semibold">
+                График работы тренеров
+              </h3>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border st-border st-surface-muted">
+                <button
+                  type="button"
+                  onClick={() => setTrainerScheduleView('monthly')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                    trainerScheduleView === 'monthly'
+                      ? 'st-surface shadow-xs'
+                      : 'st-muted hover:opacity-90'
+                  }`}
+                >
+                  <CalendarRange className="w-3.5 h-3.5" />
+                  <span>Месяц / несколько</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrainerScheduleView('weekly')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                    trainerScheduleView === 'weekly'
+                      ? 'st-surface shadow-xs'
+                      : 'st-muted hover:opacity-90'
+                  }`}
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  <span>Шаблон недели (Пн–Вс)</span>
+                </button>
+              </div>
+            </div>
+            <p className="text-xs st-muted">
+              {trainerScheduleView === 'monthly'
+                ? 'Планирование смен на месяц или несколько месяцев вперёд · Перетаскивайте смены по датам или нажмите «Сформировать на период»'
+                : 'Базовый повторяющийся график по дням недели · Перетащите смену на другой день или нажмите для правки'}
             </p>
           </div>
-          {canManageSchedule && (
-            <button
-              type="button"
-              onClick={() => openAddShiftModal(0)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border st-border st-surface text-xs font-medium hover:opacity-90 cursor-pointer"
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Добавить смену</span>
-            </button>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {trainers.length > 0 && (
+              <select
+                aria-label="Фильтр тренера в графике"
+                value={scheduleTrainerFilter}
+                onChange={(e) => setScheduleTrainerFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded-lg border st-border st-surface cursor-pointer"
+              >
+                <option value="all">Все тренеры</option>
+                {trainers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {canManageSchedule && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openGenerateScheduleModal()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg st-accent-bg text-xs font-medium hover:opacity-95 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Сформировать на период</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAddShiftModal(
+                      0,
+                      trainerScheduleView === 'monthly' ? todayIso : undefined,
+                      scheduleTrainerFilter
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border st-border st-surface text-xs font-medium hover:opacity-90 cursor-pointer"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Добавить смену</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
-        <div
-          ref={shiftGridRef}
-          className="grid grid-cols-1 md:grid-cols-7 divide-y md:divide-y-0 md:divide-x st-border"
-        >
-          {DAYS.map((dayName, idx) => {
-            const dayShifts = schedules.filter(
-              (s) =>
-                s.dayOfWeek === idx &&
-                (selectedStudioId === 'all' || s.studioId === selectedStudioId)
-            );
-            const isDropTarget =
-              Boolean(draggingShift) &&
-              dragHoverDayIdx === idx &&
-              draggingShift?.fromDayIdx !== idx;
-            return (
-              <div
-                key={dayName}
-                data-shift-day-idx={idx}
-                className={`p-3 space-y-2 min-h-[150px] transition-colors ${
-                  isDropTarget ? 'bg-cyan-500/15 ring-2 ring-inset ring-cyan-500' : ''
-                }`}
-              >
-                <div className="flex items-center justify-between pb-1.5 border-b st-border">
-                  <span className="text-xs font-semibold">{dayName}</span>
-                  {canManageSchedule && (
-                    <button
-                      type="button"
-                      onClick={() => openAddShiftModal(idx)}
-                      title={`Добавить смену (${FULL_DAYS[idx]})`}
-                      className="p-1 rounded st-muted hover:opacity-100 opacity-75 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+        {trainerScheduleView === 'monthly' ? (
+          <div className="divide-y st-border">
+            {/* Monthly Navigation & Horizon Controls */}
+            <div className="px-5 py-3 st-surface-muted flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-lg border st-border st-surface p-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setScheduleMonthAnchor(
+                        (prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1)
+                      )
+                    }
+                    className="p-1.5 rounded-md hover:opacity-80 cursor-pointer"
+                    aria-label="Предыдущий месяц"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      setScheduleMonthAnchor(new Date(now.getFullYear(), now.getMonth(), 1));
+                    }}
+                    className="px-2.5 py-1 text-xs font-medium hover:opacity-80 cursor-pointer"
+                  >
+                    Текущий месяц
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setScheduleMonthAnchor(
+                        (prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1)
+                      )
+                    }
+                    className="p-1.5 rounded-md hover:opacity-80 cursor-pointer"
+                    aria-label="Следующий месяц"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
                 </div>
 
-                {isDropTarget && (
-                  <div className="px-2 py-1 rounded-md border border-dashed border-cyan-500/70 bg-cyan-500/10 text-[10px] font-medium st-accent-text text-center">
-                    Перенести в {dayName}
-                  </div>
-                )}
-
-                {dayShifts.map((sh) => {
-                  const tr = trainers.find((t) => t.id === sh.trainerId);
-                  const st = studios.find((s) => s.id === sh.studioId);
-                  const isPaused = sh.active === false;
-                  const isBeingDragged = draggingShift?.id === sh.id;
-                  const isDeleting = deletingShiftId === sh.id;
-                  const trStats = tr ? getRatingStats(reviews, 'trainer', tr.id) : { average: 0, count: 0 };
-                  return (
-                    <div
-                      key={sh.id}
-                      onPointerDown={(e) =>
-                        handleShiftPointerDown(e, sh, tr?.name || 'Тренер', st?.name || '')
-                      }
-                      onClick={() => {
-                        if (suppressShiftClickRef.current) return;
-                        if (canManageSchedule) openEditShiftModal(sh);
-                      }}
-                      className={`p-2 rounded-lg st-surface-muted border st-border text-xs space-y-1 select-none transition-all ${
-                        canManageSchedule
-                          ? 'cursor-grab active:cursor-grabbing hover:shadow-sm'
-                          : ''
-                      } ${isPaused ? 'opacity-60' : ''} ${
-                        isBeingDragged ? 'opacity-35 scale-95 ring-1 ring-cyan-500/60' : ''
-                      } ${isDeleting ? 'opacity-45 pointer-events-none' : ''}`}
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border st-border st-surface">
+                  {([1, 2, 3] as const).map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => setScheduleMonthsHorizon(h)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer transition-colors ${
+                        scheduleMonthsHorizon === h
+                          ? 'st-accent-bg'
+                          : 'st-muted hover:opacity-90'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <div className="flex items-center gap-1 min-w-0 flex-1">
-                          {canManageSchedule && (
-                            <GripVertical className="w-3.5 h-3.5 st-muted shrink-0 touch-none" />
-                          )}
-                          <span className="font-medium truncate">{tr?.name || 'Тренер'}</span>
-                        </div>
+                      {h} мес.
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                        {canManageSchedule && (
-                          <div
-                            data-no-drag="true"
-                            className="flex items-center gap-0.5 shrink-0"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openEditShiftModal(sh);
-                              }}
-                              title="Редактировать смену"
-                              aria-label="Редактировать смену"
-                              className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-cyan-600 hover:bg-cyan-500/10 cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleDeleteShift(sh.id);
-                              }}
-                              title="Удалить смену"
-                              aria-label="Удалить смену"
-                              className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer disabled:opacity-40"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="font-mono text-[11px] font-semibold st-accent-text">
-                          {sh.startTime}–{sh.endTime}
-                          {isPaused ? ' · Пауза' : ''}
-                        </div>
-                        {trStats.count > 0 && (
-                          <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 shrink-0">
-                            ★{trStats.average.toFixed(1)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] st-muted truncate">{st?.name}</div>
-                    </div>
-                  );
-                })}
-                {!dayShifts.length && !isDropTarget && (
-                  <div className="text-[11px] st-muted pt-2">Нет смен</div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] st-muted">
+                <span>Сплошная — график на дату · Пунктир — шаблон недели</span>
+                {canManageSchedule && (
+                  <button
+                    type="button"
+                    onClick={handleClearVisibleMonthsSchedule}
+                    className="text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                  >
+                    Сбросить даты периода к шаблону
+                  </button>
                 )}
               </div>
-            );
-          })}
-        </div>
+            </div>
+
+            {/* Render 1, 2, or 3 consecutive months */}
+            {Array.from({ length: scheduleMonthsHorizon }, (_, offset) => {
+              const monthStart = new Date(
+                scheduleMonthAnchor.getFullYear(),
+                scheduleMonthAnchor.getMonth() + offset,
+                1
+              );
+              const monthGrid = getMonthGridDates(monthStart);
+              const monthKey = `${monthStart.getFullYear()}-${String(
+                monthStart.getMonth() + 1
+              ).padStart(2, '0')}`;
+
+              // Summary stats for this month
+              let workingDaysCount = 0;
+              let daysOffCount = 0;
+              monthGrid.forEach((d) => {
+                if (d.getMonth() !== monthStart.getMonth()) return;
+                const iso = toIsoDate(d);
+                const resolved = resolveTrainerShiftsForDate(schedules, iso, {
+                  studioId: selectedStudioId,
+                  trainerId: scheduleTrainerFilter,
+                  includeInactive: true,
+                  includeDaysOff: true,
+                });
+                workingDaysCount += resolved.filter((r) => !r.isDayOff && r.shift.active !== false).length;
+                daysOffCount += resolved.filter((r) => r.isDayOff).length;
+              });
+
+              return (
+                <div key={monthKey} className="overflow-x-auto">
+                  <div className="px-5 py-2.5 border-b st-border flex flex-wrap items-center justify-between gap-2 bg-slate-500/[0.03]">
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-display text-sm font-semibold">
+                        {MONTHS_FULL[monthStart.getMonth()]} {monthStart.getFullYear()}
+                      </span>
+                      <span className="text-[11px] font-mono st-muted">
+                        Смен: {workingDaysCount}
+                        {daysOffCount > 0 ? ` · Выходных отм.: ${daysOffCount}` : ''}
+                      </span>
+                    </div>
+                    {canManageSchedule && (
+                      <button
+                        type="button"
+                        onClick={() => openGenerateScheduleModal(toIsoDate(monthStart))}
+                        className="text-xs font-medium st-accent-text hover:underline cursor-pointer"
+                      >
+                        + Заполнить {MONTHS_FULL[monthStart.getMonth()].toLowerCase()}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="min-w-[780px]">
+                    <div className="grid grid-cols-7 border-b st-border st-surface-muted">
+                      {DAYS.map((dayName, dayIdx) => (
+                        <div
+                          key={dayName}
+                          className={`px-2 py-1.5 text-[11px] font-semibold text-center border-r last:border-r-0 st-border ${
+                            dayIdx >= 5
+                              ? 'text-violet-700 dark:text-violet-300 bg-violet-500/[0.06]'
+                              : ''
+                          }`}
+                        >
+                          {dayName}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 divide-x divide-y st-border">
+                      {monthGrid.map((d) => {
+                        const iso = toIsoDate(d);
+                        const inMonth = d.getMonth() === monthStart.getMonth();
+                        const isToday = iso === todayIso;
+                        const calBadge = getDateBadgeForCalendar(iso);
+                        const resolvedShifts = resolveTrainerShiftsForDate(schedules, iso, {
+                          studioId: selectedStudioId,
+                          trainerId: scheduleTrainerFilter,
+                          includeInactive: true,
+                          includeDaysOff: true,
+                        });
+                        const isDropTarget = dragHoverDateIso === iso;
+
+                        return (
+                          <div
+                            key={`${monthKey}-${iso}`}
+                            onDragOver={(e) => {
+                              if (!dragDateShiftId || !canManageSchedule) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              if (dragHoverDateIso !== iso) setDragHoverDateIso(iso);
+                            }}
+                            onDragLeave={() => {
+                              if (dragHoverDateIso === iso) setDragHoverDateIso(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              void handleDropDateShift(iso);
+                            }}
+                            className={`min-h-[106px] p-1.5 space-y-1 transition-colors ${
+                              !inMonth ? 'opacity-40 st-surface-muted' : ''
+                            } ${
+                              isToday
+                                ? 'bg-cyan-500/[0.05]'
+                                : calBadge?.kind === 'holiday_closed'
+                                ? 'bg-rose-50/55 dark:bg-rose-950/20'
+                                : calBadge?.kind === 'holiday_custom' || calBadge?.kind === 'holiday_open'
+                                ? 'bg-amber-50/55 dark:bg-amber-950/20'
+                                : calBadge?.kind === 'closed_weekend'
+                                ? 'bg-slate-100/70 dark:bg-slate-900/50'
+                                : calBadge?.kind === 'weekend'
+                                ? 'bg-violet-50/45 dark:bg-violet-950/15'
+                                : ''
+                            } ${
+                              isDropTarget ? 'bg-cyan-500/15 ring-2 ring-inset ring-cyan-500' : ''
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span
+                                className={`text-[11px] font-mono font-semibold px-1 py-0.5 rounded ${
+                                  isToday
+                                    ? 'st-accent-bg'
+                                    : calBadge?.kind === 'holiday_closed'
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : calBadge?.kind === 'holiday_custom' || calBadge?.kind === 'holiday_open'
+                                    ? 'text-amber-800 dark:text-amber-300'
+                                    : calBadge?.kind === 'weekend'
+                                    ? 'text-violet-700 dark:text-violet-300'
+                                    : ''
+                                }`}
+                              >
+                                {d.getDate()}
+                              </span>
+
+                              <div className="flex items-center gap-1 min-w-0">
+                                {calBadge && (
+                                  <span
+                                    title={calBadge.text}
+                                    className={`text-[9px] font-medium px-1 rounded truncate max-w-[78px] ${
+                                      calBadge.kind === 'holiday_closed'
+                                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                        : calBadge.kind === 'holiday_custom' || calBadge.kind === 'holiday_open'
+                                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                        : calBadge.kind === 'weekend'
+                                        ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                        : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {calBadge.kind === 'weekend' ? 'Вых.' : calBadge.shortText}
+                                  </span>
+                                )}
+                                {canManageSchedule && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openAddShiftModal(
+                                        getMonDayOfWeek(iso),
+                                        iso,
+                                        scheduleTrainerFilter
+                                      )
+                                    }
+                                    title={`Добавить смену или выходной на ${iso}`}
+                                    className="p-0.5 rounded st-muted hover:opacity-100 opacity-60 cursor-pointer shrink-0"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              {resolvedShifts.map(({ shift: sh, isDateSpecific, isDayOff }) => {
+                                const tr = trainers.find((t) => t.id === sh.trainerId);
+                                const st = studios.find((s) => s.id === sh.studioId);
+                                const isPaused = !isDayOff && sh.active === false;
+                                return (
+                                  <div
+                                    key={`${sh.id}-${iso}`}
+                                    draggable={canManageSchedule && isDateSpecific}
+                                    onDragStart={(e) => {
+                                      if (!isDateSpecific || !canManageSchedule) return;
+                                      e.stopPropagation();
+                                      setDragDateShiftId(sh.id);
+                                      e.dataTransfer.effectAllowed = 'move';
+                                      e.dataTransfer.setData('text/plain', sh.id);
+                                    }}
+                                    onDragEnd={() => {
+                                      setDragDateShiftId(null);
+                                      setDragHoverDateIso(null);
+                                    }}
+                                    onClick={() => {
+                                      if (canManageSchedule) openEditShiftModal(sh, iso);
+                                    }}
+                                    title={
+                                      isDayOff
+                                        ? `${tr?.name || 'Тренер'}: выходной на ${iso}`
+                                        : `${tr?.name || 'Тренер'}: ${sh.startTime}–${sh.endTime}${
+                                            st ? ` (${st.name})` : ''
+                                          }${isDateSpecific ? '' : ' · по шаблону недели'}`
+                                    }
+                                    className={`px-1.5 py-1 rounded text-[10px] leading-tight select-none transition-colors ${
+                                      canManageSchedule ? 'cursor-pointer' : ''
+                                    } ${
+                                      isDayOff
+                                        ? 'border border-slate-300/70 dark:border-slate-700 bg-slate-500/10 text-slate-600 dark:text-slate-400'
+                                        : isDateSpecific
+                                        ? 'border st-border st-accent-soft font-medium shadow-2xs'
+                                        : 'border border-dashed st-border st-surface opacity-85 hover:opacity-100'
+                                    } ${isPaused ? 'opacity-55' : ''}`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="truncate font-semibold">
+                                        {tr?.name?.split(' ')[0] || 'Тренер'}
+                                      </span>
+                                      <span className="font-mono shrink-0">
+                                        {isDayOff ? 'Вых.' : `${sh.startTime}–${sh.endTime}`}
+                                      </span>
+                                    </div>
+                                    {!isDateSpecific && !isDayOff && (
+                                      <div className="text-[9px] opacity-75">шаблон</div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* WEEKLY TEMPLATE VIEW (Mon-Sun with pointer drag & drop) */
+          <div
+            ref={shiftGridRef}
+            className="grid grid-cols-1 md:grid-cols-7 divide-y md:divide-y-0 md:divide-x st-border"
+          >
+            {DAYS.map((dayName, idx) => {
+              const dayShifts = schedules.filter(
+                (s) =>
+                  !s.specificDate &&
+                  s.dayOfWeek === idx &&
+                  (selectedStudioId === 'all' || s.studioId === selectedStudioId) &&
+                  (scheduleTrainerFilter === 'all' || s.trainerId === scheduleTrainerFilter)
+              );
+              const isDropTarget =
+                Boolean(draggingShift) &&
+                dragHoverDayIdx === idx &&
+                draggingShift?.fromDayIdx !== idx;
+              return (
+                <div
+                  key={dayName}
+                  data-shift-day-idx={idx}
+                  className={`p-3 space-y-2 min-h-[150px] transition-colors ${
+                    isDropTarget
+                      ? 'bg-cyan-500/15 ring-2 ring-inset ring-cyan-500'
+                      : idx >= 5
+                      ? 'bg-violet-500/[0.025]'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between pb-1.5 border-b st-border">
+                    <span
+                      className={`text-xs font-semibold ${
+                        idx >= 5 ? 'text-violet-700 dark:text-violet-300' : ''
+                      }`}
+                    >
+                      {dayName}
+                      {idx >= 5 ? ' (вых.)' : ''}
+                    </span>
+                    {canManageSchedule && (
+                      <button
+                        type="button"
+                        onClick={() => openAddShiftModal(idx, undefined, scheduleTrainerFilter)}
+                        title={`Добавить смену (${FULL_DAYS[idx]})`}
+                        className="p-1 rounded st-muted hover:opacity-100 opacity-75 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {isDropTarget && (
+                    <div className="px-2 py-1 rounded-md border border-dashed border-cyan-500/70 bg-cyan-500/10 text-[10px] font-medium st-accent-text text-center">
+                      Перенести в {dayName}
+                    </div>
+                  )}
+
+                  {dayShifts.map((sh) => {
+                    const tr = trainers.find((t) => t.id === sh.trainerId);
+                    const st = studios.find((s) => s.id === sh.studioId);
+                    const isPaused = sh.active === false;
+                    const isBeingDragged = draggingShift?.id === sh.id;
+                    const isDeleting = deletingShiftId === sh.id;
+                    const trStats = tr ? getRatingStats(reviews, 'trainer', tr.id) : { average: 0, count: 0 };
+                    return (
+                      <div
+                        key={sh.id}
+                        onPointerDown={(e) =>
+                          handleShiftPointerDown(e, sh, tr?.name || 'Тренер', st?.name || '')
+                        }
+                        onClick={() => {
+                          if (suppressShiftClickRef.current) return;
+                          if (canManageSchedule) openEditShiftModal(sh);
+                        }}
+                        className={`p-2 rounded-lg st-surface-muted border st-border text-xs space-y-1 select-none transition-all ${
+                          canManageSchedule
+                            ? 'cursor-grab active:cursor-grabbing hover:shadow-sm'
+                            : ''
+                        } ${isPaused ? 'opacity-60' : ''} ${
+                          isBeingDragged ? 'opacity-35 scale-95 ring-1 ring-cyan-500/60' : ''
+                        } ${isDeleting ? 'opacity-45 pointer-events-none' : ''}`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1 min-w-0 flex-1">
+                            {canManageSchedule && (
+                              <GripVertical className="w-3.5 h-3.5 st-muted shrink-0 touch-none" />
+                            )}
+                            <span className="font-medium truncate">{tr?.name || 'Тренер'}</span>
+                          </div>
+
+                          {canManageSchedule && (
+                            <div
+                              data-no-drag="true"
+                              className="flex items-center gap-0.5 shrink-0"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditShiftModal(sh);
+                                }}
+                                title="Редактировать смену"
+                                aria-label="Редактировать смену"
+                                className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-cyan-600 hover:bg-cyan-500/10 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDeleteShift(sh.id);
+                                }}
+                                title="Удалить смену"
+                                aria-label="Удалить смену"
+                                className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer disabled:opacity-40"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="font-mono text-[11px] font-semibold st-accent-text">
+                            {sh.startTime}–{sh.endTime}
+                            {isPaused ? ' · Пауза' : ''}
+                          </div>
+                          {trStats.count > 0 && (
+                            <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 shrink-0">
+                              ★{trStats.average.toFixed(1)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] st-muted truncate">{st?.name}</div>
+                      </div>
+                    );
+                  })}
+                  {!dayShifts.length && !isDropTarget && (
+                    <div className="text-[11px] st-muted pt-2">Нет смен</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Floating Drag Preview for Trainer Shift */}
@@ -1741,10 +2556,38 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                       </div>
                     </div>
 
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-medium st-muted">
+                        Работа в выходные дни
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-lg st-surface border st-border">
+                        {(
+                          [
+                            ['both', '2 вых. (Сб–Вс)'],
+                            ['sat_only', '1 вых. (Сб)'],
+                            ['sun_only', '1 вых. (Вс)'],
+                          ] as const
+                        ).map(([modeKey, modeLabel]) => (
+                          <button
+                            key={modeKey}
+                            type="button"
+                            onClick={() => setEditWeekendMode(modeKey)}
+                            className={`px-1.5 py-1 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                              editWeekendMode === modeKey
+                                ? 'st-accent-bg shadow-xs'
+                                : 'st-muted hover:opacity-90'
+                            }`}
+                          >
+                            {modeLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-medium st-muted">
-                          Выходные (Сб–Вс)
+                          Часы в выходные ({getWeekendShortLabel(editWeekendMode)})
                         </span>
                         <button
                           type="button"
@@ -1776,6 +2619,123 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                       </div>
                     </div>
 
+                    {/* Holidays marking */}
+                    <div className="space-y-2 pt-2 border-t st-border">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium st-muted">
+                          Праздничные дни ({editHolidays.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const presets = getUpcomingRussianHolidayPresets();
+                            setEditHolidays((prev) =>
+                              sanitizeStudioHolidays([...prev, ...presets])
+                            );
+                          }}
+                          className="text-[10px] st-accent-text hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          + Праздники РФ
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="date"
+                          aria-label="Дата праздничного дня"
+                          value={newHolidayDate}
+                          onChange={(e) => setNewHolidayDate(e.target.value)}
+                          className="px-2 py-1 text-[11px] font-mono rounded border st-border st-surface"
+                        />
+                        <input
+                          type="text"
+                          aria-label="Название праздника"
+                          placeholder="Название (напр. 9 мая)"
+                          value={newHolidayTitle}
+                          onChange={(e) => setNewHolidayTitle(e.target.value)}
+                          className="px-2 py-1 text-[11px] rounded border st-border st-surface"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newHolidayClosed}
+                            onChange={(e) => setNewHolidayClosed(e.target.checked)}
+                            className="rounded border-slate-300 accent-cyan-600"
+                          />
+                          <span>Закрыто (нерабочий)</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleAddHolidayDraft}
+                          className="px-2 py-1 text-[11px] font-medium rounded border st-border st-surface hover:opacity-90 cursor-pointer whitespace-nowrap"
+                        >
+                          + Отметить дату
+                        </button>
+                      </div>
+
+                      {!newHolidayClosed && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="time"
+                            aria-label="Праздник открытие"
+                            value={newHolidayStart}
+                            onChange={(e) => setNewHolidayStart(e.target.value)}
+                            className="flex-1 px-2 py-1 text-xs font-mono rounded border st-border st-surface"
+                          />
+                          <span className="text-xs st-muted">—</span>
+                          <input
+                            type="time"
+                            aria-label="Праздник закрытие"
+                            value={newHolidayEnd}
+                            onChange={(e) => setNewHolidayEnd(e.target.value)}
+                            className="flex-1 px-2 py-1 text-xs font-mono rounded border st-border st-surface"
+                          />
+                        </div>
+                      )}
+
+                      {editHolidays.length > 0 && (
+                        <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                          {editHolidays.map((h) => (
+                            <div
+                              key={h.date}
+                              className="flex items-center justify-between gap-2 px-2 py-1 rounded border st-border st-surface text-[11px]"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-mono font-semibold">{h.date}</span>
+                                {h.title && <span className="st-muted"> · {h.title}</span>}
+                                <span
+                                  className={`ml-1.5 ${
+                                    h.closed === false
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {h.closed === false
+                                    ? `${h.start}–${h.end}`
+                                    : 'закрыто'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditHolidays((prev) =>
+                                    prev.filter((item) => item.date !== h.date)
+                                  )
+                                }
+                                title="Убрать праздник"
+                                className="p-0.5 st-muted hover:text-rose-600 cursor-pointer shrink-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     {studioHoursError && (
                       <div className="text-[11px] text-rose-600 dark:text-rose-400">
                         {studioHoursError}
@@ -1801,7 +2761,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                   </div>
                 ) : (
                   <div className="flex items-end justify-between gap-2 pt-0.5">
-                    <div className="space-y-0.5 text-xs font-mono tabular-nums">
+                    <div className="space-y-0.5 text-xs font-mono tabular-nums min-w-0">
                       <div className="inline-flex items-center gap-1.5">
                         <Clock className="w-3.5 h-3.5 st-accent-text shrink-0" />
                         <span className="st-muted font-sans text-[11px]">Будни:</span>
@@ -1809,18 +2769,30 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                           {sched.weekday.start} – {sched.weekday.end}
                         </span>
                       </div>
-                      <div className="pl-5 flex items-center gap-1.5">
-                        <span className="st-muted font-sans text-[11px]">Выходные:</span>
+                      <div className="pl-5 flex flex-wrap items-center gap-1.5">
+                        <span className="st-muted font-sans text-[11px]">
+                          {getWeekendShortLabel(sched.weekendMode)}:
+                        </span>
                         <span className="font-semibold">
                           {sched.weekend.start} – {sched.weekend.end}
                         </span>
+                        {sched.weekendMode !== 'both' && (
+                          <span className="font-sans text-[10px] st-muted">
+                            ({sched.weekendMode === 'sat_only' ? 'Вс вых.' : 'Сб вых.'})
+                          </span>
+                        )}
                       </div>
+                      {sched.holidays.length > 0 && (
+                        <div className="pl-5 font-sans text-[11px] text-rose-600 dark:text-rose-400 truncate">
+                          Праздников отмечено: {sched.holidays.length}
+                        </div>
+                      )}
                     </div>
                     {canEditThis && (
                       <button
                         type="button"
                         onClick={() => handleStartEditStudioHours(st)}
-                        className="text-xs font-medium st-accent-text hover:underline cursor-pointer whitespace-nowrap"
+                        className="text-xs font-medium st-accent-text hover:underline cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Изменить приём
                       </button>
@@ -1907,7 +2879,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                         <div>{expandedBooking.clientName}</div>
                         <div className="st-muted flex items-center gap-1">
                           <Phone className="w-3 h-3" />
-                          <span>{cl?.phone || 'Телефон не указан'}</span>
+                          <span>{formatPhonesInline(cl, 'Телефон не указан')}</span>
                         </div>
                         {cl?.telegram && (
                           <div className="st-muted font-mono">TG: {cl.telegram}</div>
@@ -2074,7 +3046,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                     >
                       {clients.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.name} ({c.phone})
+                          {c.name} ({formatPhonesInline(c, 'без тел.')})
                         </option>
                       ))}
                     </select>
@@ -2166,8 +3138,9 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
 
                 {editBookingOutOfRange && (
                   <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                    Выбранное время ({ebTime}) вне часов приёма студии ({editBookingIsWeekend ? 'выходные' : 'будни'}:{' '}
-                    {editBookingRange.start} – {editBookingRange.end}).
+                    {!editBookingDaySchedule.isOpen
+                      ? `На ${ebDate} студия закрыта (${editBookingDaySchedule.label}).`
+                      : `Выбранное время (${ebTime}) вне часов приёма студии (${editBookingDaySchedule.label}: ${editBookingRange.start} – ${editBookingRange.end}).`}
                   </div>
                 )}
 
@@ -2293,7 +3266,7 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
               >
                 {clients.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.phone})
+                    {c.name} ({formatPhonesInline(c, 'без тел.')})
                   </option>
                 ))}
               </select>
@@ -2363,12 +3336,14 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium st-muted mb-1">
-                  Время ({bookingIsWeekend ? 'выходные' : 'будни'}: {bookingStudioRange.start}–{bookingStudioRange.end})
+                  {bookingDaySchedule.isOpen
+                    ? `Время (${bookingDaySchedule.label}: ${bookingStudioRange.start}–${bookingStudioRange.end})`
+                    : 'Время (выходной / праздник)'}
                 </label>
                 <input
                   type="time"
-                  min={bookingStudioRange.start}
-                  max={bookingStudioRange.end}
+                  min={bookingDaySchedule.isOpen ? bookingStudioRange.start : undefined}
+                  max={bookingDaySchedule.isOpen ? bookingStudioRange.end : undefined}
                   value={bTime}
                   onChange={(e) => {
                     setBTime(e.target.value);
@@ -2380,7 +3355,9 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
             </div>
             {bookingTimeOutOfRange && (
               <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                Выбранное время ({bTime}) вне часов приёма студии ({bookingIsWeekend ? 'выходные' : 'будни'}: {bookingStudioRange.start} – {bookingStudioRange.end}).
+                {!bookingDaySchedule.isOpen
+                  ? `На ${bDate} студия не работает (${bookingDaySchedule.label}).`
+                  : `Выбранное время (${bTime}) вне часов приёма студии (${bookingDaySchedule.label}: ${bookingStudioRange.start} – ${bookingStudioRange.end}).`}
               </div>
             )}
             {bookingError && (
@@ -2419,12 +3396,12 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
         </div>
       )}
 
-      {/* Modal: Add or Edit Trainer Shift */}
+      {/* Modal: Add or Edit Trainer Shift (Date-specific or Weekly Template) */}
       {showShiftModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveShift}
-            className="w-full max-w-md rounded-xl st-surface border st-border p-6 space-y-4 shadow-xl"
+            className="w-full max-w-md rounded-xl st-surface border st-border p-6 space-y-4 shadow-xl my-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-semibold">
@@ -2447,6 +3424,30 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                 {shiftError}
               </div>
             )}
+
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg st-surface-muted border st-border">
+              <button
+                type="button"
+                onClick={() => setSchMode('date')}
+                className={`py-1.5 px-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  schMode === 'date' ? 'st-surface shadow-xs' : 'st-muted'
+                }`}
+              >
+                На конкретную дату
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSchMode('weekly');
+                  setSchIsDayOff(false);
+                }}
+                className={`py-1.5 px-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  schMode === 'weekly' ? 'st-surface shadow-xs' : 'st-muted'
+                }`}
+              >
+                Шаблон (день недели)
+              </button>
+            </div>
 
             <div>
               <label className="block text-xs font-medium st-muted mb-1">Тренер</label>
@@ -2478,49 +3479,79 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                 ))}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium st-muted mb-1">День недели</label>
-              <select
-                value={schDay}
-                onChange={(e) => setSchDay(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface"
-              >
-                {FULL_DAYS.map((d, i) => (
-                  <option key={d} value={i}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium st-muted mb-1">Начало</label>
-                <input
-                  type="time"
-                  value={schStart}
-                  onChange={(e) => setSchStart(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium st-muted mb-1">Окончание</label>
-                <input
-                  type="time"
-                  value={schEnd}
-                  onChange={(e) => setSchEnd(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface font-mono"
-                />
-              </div>
-            </div>
 
-            <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={schActive}
-                onChange={(e) => setSchActive(e.target.checked)}
-              />
-              <span>Смена активна (участвует в онлайн-записи)</span>
-            </label>
+            {schMode === 'date' ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium st-muted mb-1">Дата смены</label>
+                  <input
+                    type="date"
+                    required
+                    value={schSpecificDate}
+                    onChange={(e) => setSchSpecificDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface font-mono"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={schIsDayOff}
+                    onChange={(e) => setSchIsDayOff(e.target.checked)}
+                    className="rounded border-slate-300 accent-cyan-600"
+                  />
+                  <span>Выходной / нерабочий день тренера на эту дату</span>
+                </label>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-medium st-muted mb-1">День недели</label>
+                <select
+                  value={schDay}
+                  onChange={(e) => setSchDay(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface"
+                >
+                  {FULL_DAYS.map((d, i) => (
+                    <option key={d} value={i}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {!(schMode === 'date' && schIsDayOff) && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium st-muted mb-1">Начало</label>
+                    <input
+                      type="time"
+                      value={schStart}
+                      onChange={(e) => setSchStart(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium st-muted mb-1">Окончание</label>
+                    <input
+                      type="time"
+                      value={schEnd}
+                      onChange={(e) => setSchEnd(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded-lg border st-border st-surface font-mono"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={schActive}
+                    onChange={(e) => setSchActive(e.target.checked)}
+                  />
+                  <span>Смена активна (участвует в онлайн-записи)</span>
+                </label>
+              </>
+            )}
 
             <div className="flex items-center justify-between gap-2 pt-2 border-t st-border">
               {editingShift ? (
@@ -2558,6 +3589,246 @@ export const ScheduleBookingsView: React.FC<ScheduleProps> = ({
                     : 'Сохранить смену'}
                 </button>
               </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Multi-month Trainer Schedule Generator */}
+      {showGenerateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+          <form
+            onSubmit={handleGenerateMultiMonthSchedule}
+            className="w-full max-w-lg rounded-xl st-surface border st-border p-6 space-y-4 shadow-xl my-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 st-accent-text" />
+                <h3 className="font-display text-lg font-semibold">
+                  Сформировать график на месяц / несколько месяцев
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGenerateModal(false)}
+                className="p-1.5 rounded-lg border st-border st-muted hover:opacity-80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {genError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                {genError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg st-surface-muted border st-border">
+              <button
+                type="button"
+                onClick={() => setGenTrainerScope('single')}
+                className={`py-1.5 px-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  genTrainerScope === 'single' ? 'st-surface shadow-xs' : 'st-muted'
+                }`}
+              >
+                Выбранный тренер
+              </button>
+              <button
+                type="button"
+                onClick={() => setGenTrainerScope('all')}
+                className={`py-1.5 px-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  genTrainerScope === 'all' ? 'st-surface shadow-xs' : 'st-muted'
+                }`}
+              >
+                Все тренеры ({trainers.length})
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {genTrainerScope === 'single' && (
+                <div>
+                  <label className="block text-xs font-medium st-muted mb-1">Тренер</label>
+                  <select
+                    value={genTrainerId}
+                    onChange={(e) => setGenTrainerId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface"
+                  >
+                    {trainers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className={genTrainerScope === 'all' ? 'sm:col-span-2' : ''}>
+                <label className="block text-xs font-medium st-muted mb-1">Студия</label>
+                <select
+                  value={genStudioId}
+                  onChange={(e) => setGenStudioId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface"
+                >
+                  {studios.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.openHours})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium st-muted mb-1">Дата начала</label>
+                <input
+                  type="date"
+                  required
+                  value={genStartDate}
+                  onChange={(e) => setGenStartDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium st-muted mb-1">
+                  Период планирования
+                </label>
+                <div className="grid grid-cols-4 gap-1">
+                  {([1, 2, 3, 6] as const).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setGenMonthsCount(cnt)}
+                      className={`py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                        genMonthsCount === cnt
+                          ? 'st-accent-bg border-transparent'
+                          : 'st-border st-surface hover:opacity-90'
+                      }`}
+                    >
+                      {cnt} мес.
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium st-muted mb-1">Схема графика</label>
+              <select
+                value={genPattern}
+                onChange={(e) => setGenPattern(e.target.value as TrainerSchedulePattern)}
+                className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface"
+              >
+                <option value="2_2">Сменный 2 через 2 (два рабочих / два выходных)</option>
+                <option value="5_2">Пятидневка 5/2 (Пн–Пт рабочие / Сб–Вс выходные)</option>
+                <option value="3_1">Сменный 3 через 1 (три рабочих / один выходной)</option>
+                <option value="weekly_template">По текущему шаблону недели (Пн–Вс)</option>
+                <option value="custom_days">Выбранные дни недели</option>
+              </select>
+            </div>
+
+            {genPattern === 'custom_days' && (
+              <div>
+                <div className="text-xs font-medium st-muted mb-1.5">Рабочие дни недели</div>
+                <div className="grid grid-cols-7 gap-1">
+                  {DAYS.map((label, dayIdx) => {
+                    const checked = genCustomDays.includes(dayIdx);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() =>
+                          setGenCustomDays((prev) =>
+                            checked
+                              ? prev.filter((d) => d !== dayIdx)
+                              : [...prev, dayIdx].sort((a, b) => a - b)
+                          )
+                        }
+                        className={`py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                          checked ? 'st-accent-bg border-transparent' : 'st-border st-surface st-muted'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {genPattern !== 'weekly_template' && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium st-muted mb-1">Начало смены</label>
+                  <input
+                    type="time"
+                    value={genStartTime}
+                    onChange={(e) => setGenStartTime(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium st-muted mb-1">Окончание смены</label>
+                  <input
+                    type="time"
+                    value={genEndTime}
+                    onChange={(e) => setGenEndTime(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border st-border st-surface font-mono"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2 pt-1 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={genRespectStudio}
+                  onChange={(e) => setGenRespectStudio(e.target.checked)}
+                  className="rounded border-slate-300 accent-cyan-600"
+                />
+                <span>Учитывать выходные и праздничные дни студии</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={genMarkDaysOff}
+                  onChange={(e) => setGenMarkDaysOff(e.target.checked)}
+                  className="rounded border-slate-300 accent-cyan-600"
+                />
+                <span>Отмечать нерабочие дни тренера как «Вых.» в календаре</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={genOverwrite}
+                  onChange={(e) => setGenOverwrite(e.target.checked)}
+                  className="rounded border-slate-300 accent-cyan-600"
+                />
+                <span>Перезаписать ранее назначенные смены в выбранном периоде</span>
+              </label>
+            </div>
+
+            <div className="p-2.5 rounded-lg st-surface-muted border st-border text-[11px] st-muted">
+              Охват: <strong className="font-mono">{buildMultiMonthDateRange(genStartDate, genMonthsCount).length} дн.</strong>{' '}
+              ({genMonthsCount} мес. от {genStartDate})
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t st-border">
+              <button
+                type="button"
+                onClick={() => setShowGenerateModal(false)}
+                className="px-4 py-2 text-xs font-medium rounded-lg border st-border cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={genSubmitting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg st-accent-bg cursor-pointer disabled:opacity-60"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{genSubmitting ? 'Формирование...' : 'Сформировать график'}</span>
+              </button>
             </div>
           </form>
         </div>

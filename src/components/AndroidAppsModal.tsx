@@ -15,15 +15,18 @@ import {
   getActiveAndroidAppFlavor,
   type AndroidAppFlavor,
 } from '../utils/androidApps';
+import { resolvePublicOrigin } from '../utils/publicUrl';
 
 interface AndroidAppsModalProps {
   brandName?: string;
+  publicDomainUrl?: string;
   showApkInstructions?: boolean;
   onClose: () => void;
 }
 
 export const AndroidAppsModal: React.FC<AndroidAppsModalProps> = ({
   brandName,
+  publicDomainUrl,
   showApkInstructions = true,
   onClose,
 }) => {
@@ -32,8 +35,7 @@ export const AndroidAppsModal: React.FC<AndroidAppsModalProps> = ({
   const [copiedFlavor, setCopiedFlavor] = useState<AndroidAppFlavor | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
-  const origin =
-    typeof window !== 'undefined' ? window.location.origin : 'https://studio.example.ru';
+  const origin = resolvePublicOrigin(publicDomainUrl) || 'https://studio.example.ru';
   const apkBuildCmd = `npm run android:prepare -- --url=${origin}`;
 
   const handleCopyUrl = (flavor: AndroidAppFlavor, startUrl: string) => {
@@ -103,7 +105,6 @@ export const AndroidAppsModal: React.FC<AndroidAppsModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {ANDROID_APPS_CATALOG.map((app) => {
               const isCurrent = activeFlavor === app.flavor;
-              const fullUrl = `${origin}${app.startUrl}`;
               return (
                 <div
                   key={app.flavor}
@@ -118,7 +119,7 @@ export const AndroidAppsModal: React.FC<AndroidAppsModalProps> = ({
                       <img
                         src={app.iconUrl}
                         alt={app.title}
-                        className="w-12 h-12 rounded-xl border st-border shadow-sm shrink-0"
+                        className="w-12 h-12 shrink-0 drop-shadow-md"
                       />
                       <div className="min-w-0">
                         <span
@@ -144,10 +145,7 @@ export const AndroidAppsModal: React.FC<AndroidAppsModalProps> = ({
                     </ul>
                   </div>
 
-                  <div className="space-y-2 pt-2 border-t st-border">
-                    <div className="text-[10px] font-mono st-muted truncate" title={fullUrl}>
-                      ID: {app.packageId}
-                    </div>
+                  <div className="pt-2 border-t st-border">
                     <div className="flex items-center gap-1.5">
                       {isCurrent && isInstallable && !isInstalled ? (
                         <button
@@ -206,10 +204,7 @@ export const AndroidAppsModal: React.FC<AndroidAppsModalProps> = ({
                 <span>Сборка отдельных установочных APK / AAB пакетов для Android</span>
               </div>
               <p className="st-muted leading-relaxed">
-                Для распространения в виде файлов <span className="font-mono">.apk</span> или публикации в Google Play и RuStore подготовлены конфигурации Capacitor и Trusted Web Activity для всех трёх приложений (
-                <span className="font-mono">ru.etalonpravilo.admin</span>,{' '}
-                <span className="font-mono">ru.etalonpravilo.trainer</span>,{' '}
-                <span className="font-mono">ru.etalonpravilo.client</span>).
+                Для распространения в виде файлов <span className="font-mono">.apk</span> или публикации в Google Play и RuStore подготовлены конфигурации Capacitor и Trusted Web Activity для всех трёх приложений (Администратор, Тренер и Клиент).
               </p>
               <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg st-surface border st-border font-mono text-[11px] overflow-x-auto">
                 <span className="inline-flex items-center gap-2 truncate">

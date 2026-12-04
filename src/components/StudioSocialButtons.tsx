@@ -21,6 +21,7 @@ import {
   STUDIO_SOCIAL_LABELS,
   normalizeStudioSocialUrl,
 } from '../utils/brandAbout';
+import { getEntityPhones } from '../utils/phoneFormat';
 import { MethodologyBlocksExplorer } from './MethodologyBlocksExplorer';
 
 export const StudioSocialButtons: React.FC<{
@@ -74,7 +75,7 @@ interface BrandAboutSectionProps {
   brandAbout: BrandAboutInfo;
   studios?: Pick<
     Studio,
-    'id' | 'name' | 'city' | 'address' | 'phone' | 'email' | 'routeHint' | 'socials'
+    'id' | 'name' | 'city' | 'address' | 'phone' | 'phones' | 'email' | 'routeHint' | 'socials'
   >[];
   initialMethodologyBlockId?: string;
   onSelectStudioForBook?: (studioId: string) => void;
@@ -252,15 +253,16 @@ export const BrandAboutSection: React.FC<BrandAboutSectionProps> = ({
                     </div>
                   )}
                   <div className="flex flex-wrap gap-2 pt-1">
-                    {st.phone && (
+                    {getEntityPhones(st).map((ph) => (
                       <a
-                        href={`tel:${st.phone.replace(/[^\d+]/g, '')}`}
+                        key={ph}
+                        href={`tel:${ph.replace(/[^\d+]/g, '')}`}
                         className="inline-flex items-center gap-1 font-mono font-semibold st-accent-text hover:underline"
                       >
                         <Phone className="w-3 h-3" />
-                        <span>{st.phone}</span>
+                        <span>{ph}</span>
                       </a>
-                    )}
+                    ))}
                     {st.email && (
                       <a
                         href={`mailto:${st.email}`}

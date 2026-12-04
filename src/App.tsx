@@ -32,6 +32,7 @@ import {
   Minus,
   Plus,
   HelpCircle,
+  QrCode,
 } from 'lucide-react';
 import type {
   Booking,
@@ -111,6 +112,7 @@ import { ClientsDatabaseView } from './components/ClientsDatabaseView';
 import { EquipmentHardwareView } from './components/EquipmentHardwareView';
 import { ServicesPromosSubsView } from './components/ServicesPromosSubsView';
 import { NotificationsCenterView } from './components/NotificationsCenterView';
+import { OnlineBookingLinksView } from './components/OnlineBookingLinksView';
 import { ClientMobilePortalView } from './components/ClientMobilePortalView';
 import { TrainerMobilePortalView } from './components/TrainerMobilePortalView';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
@@ -147,6 +149,7 @@ type NavTab =
   | 'clients'
   | 'equipment'
   | 'services'
+  | 'online_booking'
   | 'notifications'
   | 'trainer_portal'
   | 'trainer_schedule'
@@ -187,6 +190,7 @@ interface AppStateData {
   legalAcceptances?: LegalAcceptanceRecord[];
   legalDocuments?: LegalAgreementDoc[];
   legalBundleVersion?: string;
+  publicDomainUrl?: string;
 }
 
 const ROLE_DEFAULT_TAB: Record<UserAccount['role'], NavTab> = {
@@ -215,13 +219,70 @@ const ROLE_TITLES: Record<UserAccount['role'], string> = {
   client: 'Клиент',
 };
 
+const PUBLIC_BRAND_CACHE_KEY = 'atlant_public_brand_cache';
+
+function loadCachedPublicBrand(): BrandAboutInfo | undefined {
+  try {
+    const raw = localStorage.getItem(PUBLIC_BRAND_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as BrandAboutInfo) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveCachedPublicBrand(brand: BrandAboutInfo): void {
+  try {
+    localStorage.setItem(PUBLIC_BRAND_CACHE_KEY, JSON.stringify(brand));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const initialBootSession = useMemo(() => {
+    const token = getAuthToken();
+    const flavor = getActiveAndroidAppFlavor();
+    if (!token) {
+      return {
+        authChecked: true,
+        user: null as UserAccount | null,
+        data: null as AppStateData | null,
+        tab: 'overview' as NavTab,
+        ownerAdmin: false,
+        studioId: 'all',
+      };
+    }
+    const cached = loadCachedState<{ user: UserAccount; state: AppStateData }>();
+    if (cached?.data?.user && cached?.data?.state) {
+      const resolved = resolveDefaultTabForUser(cached.data.user, flavor);
+      return {
+        authChecked: true,
+        user: cached.data.user,
+        data: cached.data.state,
+        tab: resolved.tab,
+        ownerAdmin: resolved.ownerAdmin,
+        studioId:
+          cached.data.user.role === 'owner'
+            ? 'all'
+            : cached.data.user.studioId || 'all',
+      };
+    }
+    return {
+      authChecked: false,
+      user: null as UserAccount | null,
+      data: null as AppStateData | null,
+      tab: 'overview' as NavTab,
+      ownerAdmin: false,
+      studioId: 'all',
+    };
+  }, []);
+
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(initialBootSession.user);
+  const [authChecked, setAuthChecked] = useState(initialBootSession.authChecked);
   const [sessionNotice, setSessionNotice] = useState('');
-  const [data, setData] = useState<AppStateData | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
-  const [selectedStudioId, setSelectedStudioId] = useState<string>('all');
+  const [data, setData] = useState<AppStateData | null>(initialBootSession.data);
+  const [activeTab, setActiveTab] = useState<NavTab>(initialBootSession.tab);
+  const [selectedStudioId, setSelectedStudioId] = useState<string>(initialBootSession.studioId);
   const [activeBookingForSession, setActiveBookingForSession] = useState<Booking | null>(null);
   const [activeProgramIdForSession, setActiveProgramIdForSession] = useState<string | null>(null);
   const [scheduleBookingPrefill, setScheduleBookingPrefill] = useState<{
@@ -241,16 +302,18 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showLegalModal, setShowLegalModal] = useState(false);
   const [legalSuccessNotice, setLegalSuccessNotice] = useState('');
-  const [ownerAdminMode, setOwnerAdminMode] = useState(false);
+  const [ownerAdminMode, setOwnerAdminMode] = useState(initialBootSession.ownerAdmin);
   const [pushToast, setPushToast] = useState<NotificationLog | null>(null);
-  const [publicBrandAbout, setPublicBrandAbout] = useState<BrandAboutInfo | undefined>(undefined);
+  const [publicBrandAbout, setPublicBrandAbout] = useState<BrandAboutInfo | undefined>(() =>
+    loadCachedPublicBrand()
+  );
   const [wsConnected, setWsConnected] = useState(false);
   const [pushPermission, setPushPermission] = useState<StaffPushPermissionState>(() =>
     getNotificationPermissionState()
   );
   const [showStaffPushPrompt, setShowStaffPushPrompt] = useState(false);
-  const currentUserRef = useRef<UserAccount | null>(null);
-  const dataRef = useRef<AppStateData | null>(null);
+  const currentUserRef = useRef<UserAccount | null>(initialBootSession.user);
+  const dataRef = useRef<AppStateData | null>(initialBootSession.data);
   const bleCacheHydratedRef = useRef(false);
   const [publicBookingMode, setPublicBookingMode] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -358,16 +421,23 @@ export default function App() {
 
   useEffect(() => {
     applyStyleThemeToDom(styleTheme, theme);
-    setBlockAppearance((prev) => ({
-      blockOpacity: prev.isCustomOpacity
+    setBlockAppearance((prev) => {
+      const nextOpacity = prev.isCustomOpacity
         ? prev.blockOpacity
-        : getDefaultBlockOpacity(styleTheme),
-      isCustomOpacity: prev.isCustomOpacity,
-      blockGlare: prev.isCustomGlare
+        : getDefaultBlockOpacity(styleTheme);
+      const nextGlare = prev.isCustomGlare
         ? prev.blockGlare
-        : getDefaultBlockGlare(styleTheme),
-      isCustomGlare: prev.isCustomGlare,
-    }));
+        : getDefaultBlockGlare(styleTheme);
+      if (prev.blockOpacity === nextOpacity && prev.blockGlare === nextGlare) {
+        return prev;
+      }
+      return {
+        blockOpacity: nextOpacity,
+        isCustomOpacity: prev.isCustomOpacity,
+        blockGlare: nextGlare,
+        isCustomGlare: prev.isCustomGlare,
+      };
+    });
   }, [styleTheme, theme]);
 
   useEffect(() => {
@@ -482,7 +552,9 @@ export default function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((res) => {
         if (res && typeof res === 'object') {
-          setPublicBrandAbout(res as BrandAboutInfo);
+          const brand = res as BrandAboutInfo;
+          setPublicBrandAbout(brand);
+          saveCachedPublicBrand(brand);
         }
       })
       .catch(() => undefined);
@@ -506,20 +578,23 @@ export default function App() {
     );
   }, [activeAndroidFlavor, data?.brandAbout?.brandName, publicBrandAbout?.brandName]);
 
-  // Restore session on mount
+  // Restore / verify session on mount without forcing an intermediate loading screen when cached
   useEffect(() => {
     const token = getAuthToken();
     if (!token) {
       setAuthChecked(true);
       return;
     }
+    const hadCachedUser = Boolean(initialBootSession.user && initialBootSession.data);
     apiRequest<{ user: UserAccount }>('/api/auth/me')
       .then(async ({ user }) => {
         setCurrentUser(user);
-        const resolved = resolveDefaultTabForUser(user, activeAndroidFlavor);
-        setActiveTab(resolved.tab);
-        setOwnerAdminMode(resolved.ownerAdmin);
-        setSelectedStudioId(user.role === 'owner' ? 'all' : user.studioId || 'all');
+        if (!hadCachedUser || initialBootSession.user?.id !== user.id || initialBootSession.user?.role !== user.role) {
+          const resolved = resolveDefaultTabForUser(user, activeAndroidFlavor);
+          setActiveTab(resolved.tab);
+          setOwnerAdminMode(resolved.ownerAdmin);
+          setSelectedStudioId(user.role === 'owner' ? 'all' : user.studioId || 'all');
+        }
         setPushPermission(getNotificationPermissionState());
         if (shouldShowFirstLoginPushPrompt(user)) {
           setShowStaffPushPrompt(true);
@@ -531,15 +606,19 @@ export default function App() {
         if (!navigator.onLine && cached?.data) {
           setCurrentUser(cached.data.user);
           setData(cached.data.state);
-          const resolved = resolveDefaultTabForUser(cached.data.user, activeAndroidFlavor);
-          setActiveTab(resolved.tab);
-          setOwnerAdminMode(resolved.ownerAdmin);
+          if (!hadCachedUser) {
+            const resolved = resolveDefaultTabForUser(cached.data.user, activeAndroidFlavor);
+            setActiveTab(resolved.tab);
+            setOwnerAdminMode(resolved.ownerAdmin);
+          }
         } else {
           setAuthToken(null);
+          setCurrentUser(null);
+          setData(null);
         }
       })
       .finally(() => setAuthChecked(true));
-  }, [loadAppState, activeAndroidFlavor]);
+  }, [loadAppState, activeAndroidFlavor, initialBootSession]);
 
   // Real-time WebSocket connection
   const currentUserId = currentUser?.id;
@@ -649,6 +728,14 @@ export default function App() {
                 ? { ...prev, schedules: prev.schedules.filter((s) => s.id !== payload.id) }
                 : prev
             );
+          } else if (msg.event === 'schedules:batch-updated') {
+            const payload = msg.payload as { schedules?: TrainerSchedule[] };
+            if (!Array.isArray(payload.schedules)) return;
+            const nextList =
+              activeUser?.role === 'trainer'
+                ? payload.schedules.filter((s) => s.trainerId === activeUser.id)
+                : payload.schedules;
+            setData((prev) => (prev ? { ...prev, schedules: nextList } : prev));
           } else if (msg.event === 'equipment:updated') {
             const dev = msg.payload as EquipmentDevice;
             syncEquipmentStandbyFromServer(dev);
@@ -691,6 +778,7 @@ export default function App() {
           } else if (msg.event === 'brand-about:updated') {
             const ba = msg.payload as BrandAboutInfo;
             setPublicBrandAbout(ba);
+            saveCachedPublicBrand(ba);
             setData((prev) => (prev ? { ...prev, brandAbout: ba } : prev));
           } else if (msg.event === 'review:updated') {
             const rev = msg.payload as RatingReview;
@@ -860,6 +948,15 @@ export default function App() {
                   }
                 : prev
             );
+          } else if (msg.event === 'system:domain-updated') {
+            const payload = msg.payload as { publicDomainUrl?: string };
+            setData((prev) =>
+              prev ? { ...prev, publicDomainUrl: payload.publicDomainUrl || '' } : prev
+            );
+          } else if (msg.event === 'clients:bulk-imported') {
+            if (activeUser && activeUser.role !== 'client') {
+              void loadAppState(activeUser);
+            }
           } else if (msg.event === 'exercise:updated') {
             const ex = msg.payload as Exercise;
             setData((prev) => {
@@ -1047,6 +1144,30 @@ export default function App() {
                   }
                 : prev
             );
+          } else if (msg.event === 'promo:updated') {
+            const pr = msg.payload as PromoCode;
+            if (!pr?.id) return;
+            setData((prev) => {
+              if (!prev) return prev;
+              const exists = prev.promos.some((p) => p.id === pr.id);
+              return {
+                ...prev,
+                promos: exists
+                  ? prev.promos.map((p) => (p.id === pr.id ? pr : p))
+                  : [pr, ...prev.promos],
+              };
+            });
+          } else if (msg.event === 'promo:deleted') {
+            const payload = msg.payload as { id?: string };
+            if (!payload.id) return;
+            setData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    promos: prev.promos.filter((p) => p.id !== payload.id),
+                  }
+                : prev
+            );
           } else if (msg.event === 'client:status-updated') {
             const payload = msg.payload as {
               id?: string;
@@ -1226,6 +1347,7 @@ export default function App() {
     }[] = [
       { id: 'overview', label: 'Обзор и аналитика', icon: BarChart3, roles: ['owner', 'admin'] },
       { id: 'schedule', label: 'Расписание и записи', icon: CalendarClock, roles: ['owner', 'admin'] },
+      { id: 'online_booking', label: 'Онлайн-запись', icon: QrCode, roles: ['owner', 'admin'] },
       { id: 'trainer_schedule', label: 'График и записи', icon: CalendarClock, roles: ['trainer'] },
       { id: 'trainer_clients', label: 'Мои клиенты', icon: Users, roles: ['trainer'] },
       {
@@ -1319,7 +1441,6 @@ export default function App() {
         sessionNotice={sessionNotice}
         brandAbout={data?.brandAbout || publicBrandAbout}
         styleTheme={styleTheme}
-        onSelectStyleTheme={handleSelectStyleTheme}
         onOpenPublicBooking={() => setPublicBookingMode(true)}
         onSuccess={handleLoginSuccess}
       />
@@ -1810,6 +1931,9 @@ export default function App() {
                   prev ? { ...prev, schedules: prev.schedules.filter((s) => s.id !== id) } : prev
                 )
               }
+              onSchedulesBatchUpdated={(nextSchedules) =>
+                setData((prev) => (prev ? { ...prev, schedules: nextSchedules } : prev))
+              }
               onStudioUpdated={(st) =>
                 setData((prev) =>
                   prev
@@ -2084,6 +2208,7 @@ export default function App() {
                 setScheduleBookingPrefill({ clientId: cl.id, nonce: Date.now() });
                 setActiveTab('schedule');
               }}
+              onClientsBulkChanged={() => loadAppState(currentUser)}
             />
           )}
 
@@ -2192,19 +2317,53 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'online_booking' && (
+            <OnlineBookingLinksView
+              currentUser={effectiveUser}
+              studios={data.studios}
+              selectedStudioId={effectiveStudioId}
+              clients={data.clients}
+              promos={data.promos}
+              publicDomainUrl={data.publicDomainUrl}
+              onPromoAdded={(pr) =>
+                setData((prev) => {
+                  if (!prev) return prev;
+                  if (prev.promos.some((p) => p.id === pr.id)) return prev;
+                  return { ...prev, promos: [pr, ...prev.promos] };
+                })
+              }
+              onPromoUpdated={(pr) =>
+                setData((prev) =>
+                  prev
+                    ? { ...prev, promos: prev.promos.map((p) => (p.id === pr.id ? pr : p)) }
+                    : prev
+                )
+              }
+              onPromoDeleted={(id) =>
+                setData((prev) =>
+                  prev ? { ...prev, promos: prev.promos.filter((p) => p.id !== id) } : prev
+                )
+              }
+              onOpenPublicBookingPreview={(query) => {
+                window.history.replaceState({}, '', `/${query}`);
+                setPublicBookingMode(true);
+              }}
+            />
+          )}
+
           {activeTab === 'notifications' && (
             <NotificationsCenterView
               currentUser={effectiveUser}
               studios={data.studios}
               clients={data.clients}
               bookings={data.bookings}
-              promos={data.promos}
               clientSubscriptions={data.clientSubscriptions}
               templates={data.templates}
               logs={data.notificationLogs}
               messagingSettings={data.messagingSettings}
               messengerMessages={data.messengerMessages || []}
               birthdayAutomationEnabled={data.birthdayAutomationEnabled}
+              publicDomainUrl={data.publicDomainUrl}
               onBirthdayAutomationToggle={(enabled) =>
                 setData((prev) =>
                   prev ? { ...prev, birthdayAutomationEnabled: enabled } : prev
@@ -2243,10 +2402,6 @@ export default function App() {
                     : prev
                 )
               }
-              onOpenPublicBookingPreview={(query) => {
-                window.history.replaceState({}, '', `/${query}`);
-                setPublicBookingMode(true);
-              }}
             />
           )}
 
@@ -2268,6 +2423,7 @@ export default function App() {
               messengerMessages={data.messengerMessages || []}
               reviews={data.reviews || []}
               brandName={data.brandAbout?.brandName}
+              publicDomainUrl={data.publicDomainUrl}
               controlledTab={
                 activeTab === 'trainer_portal'
                   ? undefined
@@ -2313,18 +2469,6 @@ export default function App() {
                   return { ...prev, clients: [cl, ...prev.clients] };
                 })
               }
-              onLegalAccepted={({ user, record }) => {
-                setCurrentUser(user);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        users: prev.users.map((u) => (u.id === user.id ? user : u)),
-                        legalAcceptances: [record, ...(prev.legalAcceptances || [])],
-                      }
-                    : prev
-                );
-              }}
               scaleDevice={data.equipment.find((d) => d.type === 'xiaomi_scale')}
               onDeviceUpdated={(dev) =>
                 setData((prev) =>
@@ -2603,18 +2747,6 @@ export default function App() {
                     : prev
                 )
               }
-              onLegalAccepted={({ user, record }) => {
-                setCurrentUser(user);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        users: prev.users.map((u) => (u.id === user.id ? user : u)),
-                        legalAcceptances: [record, ...(prev.legalAcceptances || [])],
-                      }
-                    : prev
-                );
-              }}
             />
           )}
 
@@ -2818,6 +2950,7 @@ export default function App() {
           }
           onBrandAboutUpdated={(ba) => {
             setPublicBrandAbout(ba);
+            saveCachedPublicBrand(ba);
             setData((prev) => (prev ? { ...prev, brandAbout: ba } : prev));
           }}
           onUserCreated={(u) =>
@@ -2834,18 +2967,10 @@ export default function App() {
             )
           }
           onPushPermissionChange={setPushPermission}
-          onLegalAccepted={({ user, record }) => {
-            setCurrentUser(user);
-            setData((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    users: prev.users.map((u) => (u.id === user.id ? user : u)),
-                    legalAcceptances: [record, ...(prev.legalAcceptances || [])],
-                  }
-                : prev
-            );
-          }}
+          publicDomainUrl={data.publicDomainUrl}
+          onPublicDomainUpdated={(url) =>
+            setData((prev) => (prev ? { ...prev, publicDomainUrl: url } : prev))
+          }
           onClose={() => setShowSettings(false)}
         />
       )}

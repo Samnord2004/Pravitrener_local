@@ -25,6 +25,9 @@ import {
   Gift,
   Eye,
   ImagePlus,
+  FileSpreadsheet,
+  Upload,
+  Download,
 } from 'lucide-react';
 import type {
   AnthropometryRecord,
@@ -36,7 +39,7 @@ import type {
   TrainingSessionRecord,
   UserAccount,
 } from '../types';
-import { apiRequest } from '../utils/api';
+import { apiRequest, getAuthToken } from '../utils/api';
 import {
   calculateMiScale2Metrics,
   DEFAULT_MI_SCALE_CALIBRATION,
@@ -60,6 +63,13 @@ import { NativeBluetoothModal } from './NativeBluetoothModal';
 import { ClientAnamnesisSection } from './ClientAnamnesisSection';
 import { GiftCertificateCard } from './GiftCertificateCard';
 import { getSubscriptionStatusInfo } from '../utils/certificateDesign';
+import { MultiPhoneInput } from './MultiPhoneInput';
+import {
+  buildPhonePayload,
+  doesEntityMatchPhoneQuery,
+  formatPhonesInline,
+  normalizePhoneList,
+} from '../utils/phoneFormat';
 
 interface ClientsDatabaseProps {
   studios: Studio[];
@@ -82,6 +92,7 @@ interface ClientsDatabaseProps {
   onBookClient?: (client: ClientProfile) => void;
   onSubscriptionUpdated?: (sub: ClientSubscription) => void;
   onSubscriptionDeleted?: (id: string) => void;
+  onClientsBulkChanged?: () => void;
 }
 
 const BODY_TYPES = [
@@ -116,6 +127,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   onBookClient,
   onSubscriptionUpdated,
   onSubscriptionDeleted,
+  onClientsBulkChanged,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ClientActivityStatus>('all');
@@ -150,7 +162,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const [editName, setEditName] = useState('');
   const [editGender, setEditGender] = useState<'male' | 'female'>('male');
   const [editBirthDate, setEditBirthDate] = useState('1990-05-15');
-  const [editPhone, setEditPhone] = useState('');
+  const [editPhones, setEditPhones] = useState<string[]>(['']);
   const [editEmail, setEditEmail] = useState('');
   const [editTg, setEditTg] = useState('');
   const [editStudio, setEditStudio] = useState(studios[0]?.id || '');
@@ -178,7 +190,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const [cName, setCName] = useState('');
   const [cGender, setCGender] = useState<'male' | 'female'>('male');
   const [cBirthDate, setCBirthDate] = useState('1990-05-15');
-  const [cPhone, setCPhone] = useState('');
+  const [cPhones, setCPhones] = useState<string[]>(['']);
   const [cEmail, setCEmail] = useState('');
   const [cTg, setCTg] = useState('');
   const [cStudio, setCStudio] = useState(studios[0]?.id || '');
@@ -187,6 +199,27 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
   const [cContra, setCContra] = useState('');
   const [cAvatarUrl, setCAvatarUrl] = useState('');
   const [cAvatarBusy, setCAvatarBusy] = useState(false);
+
+  // Owner Excel / CSV Import-Export
+  const isOwner = currentUser?.role === 'owner';
+  const [showExcelCsvModal, setShowExcelCsvModal] = useState(false);
+  const [exportScope, setExportScope] = useState<'all' | 'current'>('all');
+  const [exportBusy, setExportBusy] = useState<'' | 'xlsx' | 'csv' | 'template'>('');
+  const [exportError, setExportError] = useState('');
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importDuplicateMode, setImportDuplicateMode] = useState<'skip' | 'update' | 'create'>('skip');
+  const [importDefaultStudioId, setImportDefaultStudioId] = useState(
+    selectedStudioId !== 'all' ? selectedStudioId : studios[0]?.id || ''
+  );
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importResult, setImportResult] = useState<{
+    totalRows: number;
+    createdCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    errors: string[];
+  } | null>(null);
 
   // Anthropometry + Mi Body Composition Scale 2 Form
   const [anthroDate, setAnthroDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -220,6 +253,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
 
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     return clients.filter((c) => {
       const studioOk = selectedStudioId === 'all' || c.studioId === selectedStudioId;
       const clStatus: ClientActivityStatus = c.clientStatus === 'inactive' ? 'inactive' : 'active';
@@ -227,7 +261,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
       const searchOk =
         !q ||
         c.name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
+        doesEntityMatchPhoneQuery(c, q, qDigits) ||
         c.email.toLowerCase().includes(q);
       return studioOk && statusOk && searchOk;
     });
@@ -412,7 +446,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
         name: cName,
         gender: cGender,
         birthDate: cBirthDate,
-        phone: cPhone,
+        ...buildPhonePayload(cPhones),
         email: cEmail,
         telegram: cTg,
         studioId: cStudio,
@@ -428,7 +462,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setCName('');
     setCGender('male');
     setCBirthDate('1990-05-15');
-    setCPhone('');
+    setCPhones(['']);
     setCEmail('');
     setCTg('');
     setCTrainerId('');
@@ -440,7 +474,8 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
     setEditName(activeClient.name || '');
     setEditGender(activeClient.gender || 'male');
     setEditBirthDate(activeClient.birthDate || `${activeClient.birthYear || 1990}-05-14`);
-    setEditPhone(activeClient.phone || '');
+    const list = normalizePhoneList(activeClient.phone, activeClient.phones);
+    setEditPhones(list.length > 0 ? list : ['']);
     setEditEmail(activeClient.email || '');
     setEditTg(activeClient.telegram || '');
     setEditStudio(activeClient.studioId || studios[0]?.id || '');
@@ -465,7 +500,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
           name: editName.trim(),
           gender: editGender,
           birthDate: editBirthDate,
-          phone: editPhone.trim(),
+          ...buildPhonePayload(editPhones),
           email: editEmail.trim(),
           telegram: editTg.trim(),
           studioId: editStudio,
@@ -924,21 +959,142 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
       ? Number((Number(heightAfterCm) - Number(heightBeforeCm)).toFixed(1))
       : null;
 
+  const openExcelCsvModal = () => {
+    setExportScope(selectedStudioId !== 'all' ? 'current' : 'all');
+    setImportDefaultStudioId(selectedStudioId !== 'all' ? selectedStudioId : studios[0]?.id || '');
+    setExportError('');
+    setImportError('');
+    setImportResult(null);
+    setImportFile(null);
+    setShowExcelCsvModal(true);
+  };
+
+  const handleDownloadClientsSpreadsheet = async (
+    format: 'xlsx' | 'csv',
+    isTemplate = false
+  ) => {
+    setExportBusy(isTemplate ? 'template' : format);
+    setExportError('');
+    try {
+      const qs = new URLSearchParams();
+      qs.set('format', format);
+      if (isTemplate) {
+        qs.set('template', '1');
+      } else {
+        qs.set('studioId', exportScope === 'current' && selectedStudioId !== 'all' ? selectedStudioId : 'all');
+      }
+      const token = getAuthToken();
+      const res = await fetch(`/api/clients/export?${qs.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (!res.ok) {
+        const msg = await res.text();
+        throw new Error(msg || `Ошибка выгрузки (${res.status})`);
+      }
+      const blob = await res.blob();
+      const dateSlug = new Date().toISOString().slice(0, 10);
+      const fileName = isTemplate
+        ? `etalon-pravilo-clients-template.${format}`
+        : `etalon-pravilo-clients-${dateSlug}.${format}`;
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Не удалось выгрузить файл');
+    } finally {
+      setExportBusy('');
+    }
+  };
+
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+        } else {
+          reject(new Error('Не удалось прочитать файл'));
+        }
+      };
+      reader.onerror = () => reject(new Error('Ошибка чтения файла'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleImportClientsSpreadsheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importFile) {
+      setImportError('Выберите файл Excel (.xlsx, .xls) или CSV (.csv)');
+      return;
+    }
+    setImportBusy(true);
+    setImportError('');
+    setImportResult(null);
+    try {
+      const fileBase64 = await readFileAsBase64(importFile);
+      const res = await apiRequest<{
+        ok: boolean;
+        totalRows: number;
+        createdCount: number;
+        updatedCount: number;
+        skippedCount: number;
+        errors: string[];
+      }>('/api/clients/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          fileName: importFile.name,
+          fileBase64,
+          duplicateMode: importDuplicateMode,
+          defaultStudioId: importDefaultStudioId || studios[0]?.id,
+        }),
+      });
+      setImportResult({
+        totalRows: res.totalRows,
+        createdCount: res.createdCount,
+        updatedCount: res.updatedCount,
+        skippedCount: res.skippedCount,
+        errors: res.errors || [],
+      });
+      onClientsBulkChanged?.();
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Ошибка импорта файла');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Left Client List */}
       <div className="lg:col-span-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-base font-semibold">База клиентов ({filteredClients.length})</h3>
-            <button
-              type="button"
-              onClick={() => setShowAddClient(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-medium cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Новый</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={openExcelCsvModal}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium hover:opacity-85 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Импорт и экспорт базы клиентов в Excel или CSV"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Excel / CSV</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAddClient(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Новый</span>
+              </button>
+            </div>
           </div>
           <input
             type="search"
@@ -1019,7 +1175,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                     </div>
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mt-0.5">
                       <span className="truncate">
-                        {cl.phone} · {st?.name || 'Студия'}
+                        {formatPhonesInline(cl, 'Без тел.')} · {st?.name || 'Студия'}
                       </span>
                       {rowPendingSub ? (
                         <span className="text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400 shrink-0 tabular-nums">
@@ -1107,7 +1263,7 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
                     <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
                       <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{activeClient.phone || 'Телефон не указан'}</span>
+                      <span>{formatPhonesInline(activeClient, 'Телефон не указан')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -2137,23 +2293,21 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
               onChange={(e) => setCName(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
-            <div className="grid grid-cols-2 gap-3">
-              <input
-                type="text"
-                required
-                placeholder="Телефон"
-                value={cPhone}
-                onChange={(e) => setCPhone(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <input
-                type="text"
-                placeholder="Telegram (@username)"
-                value={cTg}
-                onChange={(e) => setCTg(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-            </div>
+            <MultiPhoneInput
+              required
+              phones={cPhones}
+              onChange={setCPhones}
+              label="Телефоны клиента"
+              labelClassName="block text-[11px] font-medium text-slate-500 mb-1"
+              inputClassName="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <input
+              type="text"
+              placeholder="Telegram (@username)"
+              value={cTg}
+              onChange={(e) => setCTg(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
             <input
               type="email"
               placeholder="Email"
@@ -2309,27 +2463,23 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">Телефон</label>
-                <input
-                  type="text"
-                  required
-                  value={editPhone}
-                  onChange={(e) => setEditPhone(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">Telegram</label>
-                <input
-                  type="text"
-                  placeholder="@username"
-                  value={editTg}
-                  onChange={(e) => setEditTg(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
+            <MultiPhoneInput
+              required
+              phones={editPhones}
+              onChange={setEditPhones}
+              label="Телефоны"
+              labelClassName="block text-[11px] font-medium text-slate-500 mb-1"
+              inputClassName="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">Telegram</label>
+              <input
+                type="text"
+                placeholder="@username"
+                value={editTg}
+                onChange={(e) => setEditTg(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
             </div>
 
             <div>
@@ -2906,6 +3056,202 @@ export const ClientsDatabaseView: React.FC<ClientsDatabaseProps> = ({
               design={previewCertSub.certificateDesign}
               downloadable
             />
+          </div>
+        </div>
+      )}
+
+      {showExcelCsvModal && isOwner && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto"
+          onClick={() => setShowExcelCsvModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 shrink-0">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-base sm:text-lg font-bold truncate">
+                    Импорт и экспорт базы клиентов
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Доступно владельцу: выгрузка и загрузка таблиц Excel (.xlsx, .xls) и CSV
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExcelCsvModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Export Block */}
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold">Экспорт клиентов</div>
+                {selectedStudioId !== 'all' && (
+                  <select
+                    value={exportScope}
+                    onChange={(e) => setExportScope(e.target.value as 'all' | 'current')}
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="all" className="bg-white dark:bg-slate-900">
+                      Все студии ({clients.length})
+                    </option>
+                    <option value="current" className="bg-white dark:bg-slate-900">
+                      Текущая студия ({studioClients.length})
+                    </option>
+                  </select>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportBusy !== ''}
+                  onClick={() => handleDownloadClientsSpreadsheet('xlsx', false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportBusy === 'xlsx' ? 'Подготовка...' : 'Скачать Excel (.xlsx)'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBusy !== ''}
+                  onClick={() => handleDownloadClientsSpreadsheet('csv', false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:opacity-85 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportBusy === 'csv' ? 'Подготовка...' : 'Скачать CSV (.csv)'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBusy !== ''}
+                  onClick={() => handleDownloadClientsSpreadsheet('xlsx', true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:opacity-85 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>{exportBusy === 'template' ? 'Загрузка...' : 'Шаблон Excel'}</span>
+                </button>
+              </div>
+              {exportError && (
+                <div className="text-xs text-rose-600 dark:text-rose-400">{exportError}</div>
+              )}
+            </div>
+
+            {/* Import Block */}
+            <form
+              onSubmit={handleImportClientsSpreadsheet}
+              className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3"
+            >
+              <div className="text-sm font-semibold">Импорт клиентов из файла</div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Поддерживаются колонки: <span className="font-medium text-slate-700 dark:text-slate-200">ФИО</span> (обязательно), Телефон, E-mail, Telegram, Пол, Дата рождения, Студия, Ведущий тренер, Статус, Цель тренировок, Ограничения.
+              </p>
+
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                  Файл (.xlsx, .xls или .csv)
+                </label>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={(e) => {
+                    setImportFile(e.target.files?.[0] || null);
+                    setImportError('');
+                    setImportResult(null);
+                  }}
+                  className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-200 dark:file:bg-slate-800 file:text-slate-800 dark:file:text-slate-100 file:font-medium cursor-pointer"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                    Студия по умолчанию
+                  </label>
+                  <select
+                    value={importDefaultStudioId}
+                    onChange={(e) => setImportDefaultStudioId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
+                    {studios.map((s) => (
+                      <option key={s.id} value={s.id} className="bg-white dark:bg-slate-900">
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                    Совпадения (телефон / e-mail)
+                  </label>
+                  <select
+                    value={importDuplicateMode}
+                    onChange={(e) =>
+                      setImportDuplicateMode(e.target.value as 'skip' | 'update' | 'create')
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="skip" className="bg-white dark:bg-slate-900">
+                      Пропускать дубликаты
+                    </option>
+                    <option value="update" className="bg-white dark:bg-slate-900">
+                      Обновлять существующих
+                    </option>
+                    <option value="create" className="bg-white dark:bg-slate-900">
+                      Создавать как новых
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              {importError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  {importError}
+                </div>
+              )}
+
+              {importResult && (
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 text-xs space-y-1.5 text-emerald-900 dark:text-emerald-200">
+                  <div className="font-semibold">
+                    Импорт завершён (строк: {importResult.totalRows}): создано {importResult.createdCount}, обновлено {importResult.updatedCount}, пропущено {importResult.skippedCount}.
+                  </div>
+                  {importResult.errors.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-800 dark:text-amber-300 max-h-24 overflow-y-auto">
+                      {importResult.errors.map((errItem, idx) => (
+                        <li key={idx}>{errItem}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowExcelCsvModal(false)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                >
+                  Закрыть
+                </button>
+                <button
+                  type="submit"
+                  disabled={importBusy || !importFile}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-cyan-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{importBusy ? 'Импортируем...' : 'Импортировать клиентов'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
